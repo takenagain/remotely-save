@@ -32,6 +32,7 @@ import { bufferToArrayBuffer, getFolderLevels } from "./misc";
 
 import type { Entity } from "./baseTypes";
 import { FakeFs } from "./fsAll";
+import { s3ErrorLogLevel } from "./s3ResponseLog";
 
 ////////////////////////////////////////////////////////////////////////////////
 // special handler using Obsidian requestUrl
@@ -125,7 +126,12 @@ class ObsHttpHandler extends FetchHttpHandler {
         // answers some errors with JSON instead of S3 XML).
         if (rsp.status >= 400) {
           const bodyText = new TextDecoder().decode(rsp.arrayBuffer);
-          console.error(
+          // Expected misses (404 on GET/HEAD, 412 on GET) are not errors.
+          const log =
+            s3ErrorLogLevel(method, rsp.status) === "debug"
+              ? console.debug
+              : console.error;
+          log(
             `S3 ${method} ${request.path} status ${rsp.status}: ${bodyText.slice(0, 1000)}`
           );
         }

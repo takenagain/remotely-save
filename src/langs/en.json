@@ -178,7 +178,7 @@
   "menu_check_file_stat": "Check file stats",
   "settings_transfer_tooltip": "Export or import settings",
   "settings_section_s3": "S3 connection",
-  "settings_s3_intro": "Your S3-compatible bucket. These details are stored on this device in the plugin's data file, where other plugins can read them.",
+  "settings_s3_intro": "Your S3-compatible bucket. The access keys and the encryption password are kept in Obsidian's keychain on this device, not in the vault, so sync never copies them. Like everything in Obsidian, other installed plugins can still read them.",
   "settings_s3_endpoint_desc": "The S3 API host, for example s3.us-west-004.backblazeb2.com. https:// is added when missing.",
   "settings_s3_bucketname_desc": "The bucket that holds the synced vault.",
   "settings_section_sync": "Sync",

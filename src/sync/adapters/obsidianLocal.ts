@@ -76,6 +76,9 @@ const sameFile = (a: LocalFile, b: LocalFile) =>
   a.size === b.size && a.mtimeMs === b.mtimeMs;
 
 export class ObsidianLocalStore implements LocalStore {
+  /** Set by removeStaleTempFiles(): the next list() deletes stale temp files (A1). */
+  private removeStaleOnList = false;
+
   constructor(
     private readonly vault: Vault,
     private readonly opts: ObsidianLocalOptions
@@ -133,15 +136,31 @@ export class ObsidianLocalStore implements LocalStore {
 
   async list(): Promise<LocalListing> {
     const { files, folders } = await this.walk();
+    const removeStale = this.removeStaleOnList;
+    this.removeStaleOnList = false;
+    const cutoff = Date.now() - TEMP_FILE_MAX_AGE_MS;
     const listed: LocalFile[] = [];
     await runPool(files, STAT_CONCURRENCY, async (key) => {
       const s = await this.adapter.stat(key);
       if (s === null || s === undefined) {
         throw new Error(`${key} disappeared while listing the vault`);
       }
-      if (s.type === "file") {
-        listed.push(toLocalFile(key, s));
+      if (s.type !== "file") {
+        return;
       }
+      if (
+        removeStale &&
+        TEMP_FILE_PATTERN.test(baseName(key)) &&
+        mtimeOf(s.mtime, s.ctime) < cutoff
+      ) {
+        try {
+          await this.adapter.remove(key);
+          return;
+        } catch (e) {
+          // still listed; the skip rules drop it, and the next run tries again
+        }
+      }
+      listed.push(toLocalFile(key, s));
     });
     listed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     return { files: listed, folders: folders.map((f) => `${f}/`).sort() };
@@ -257,23 +276,14 @@ export class ObsidianLocalStore implements LocalStore {
     await this.trash(path);
   }
 
-  /** A1: leftover temp files older than an hour are deleted. Errors are ignored. */
+  /**
+   * A1: leftover temp files older than an hour are deleted. Obsidian runs every adapter call
+   * through one queue, so a walk of a large vault takes seconds to minutes: instead of a walk
+   * of its own, the cleanup happens in the next list() of this run, which walks and stats every
+   * file anyway. Errors are ignored.
+   */
   async removeStaleTempFiles(): Promise<void> {
-    const { files } = await this.walk();
-    const cutoff = Date.now() - TEMP_FILE_MAX_AGE_MS;
-    for (const key of files) {
-      if (!TEMP_FILE_PATTERN.test(baseName(key))) {
-        continue;
-      }
-      try {
-        const s = await this.adapter.stat(key);
-        if (s?.type === "file" && mtimeOf(s.mtime, s.ctime) < cutoff) {
-          await this.adapter.remove(key);
-        }
-      } catch (e) {
-        // try again next run
-      }
-    }
+    this.removeStaleOnList = true;
   }
 
   async removeFolderIfEmpty(folderKey: string): Promise<boolean> {

@@ -36,6 +36,12 @@
   container-type: inline-size;
 }
 
+/* On phones Obsidian makes the dialog content a fixed-height flex column: keep each block at
+   its full height and let the dialog scroll, or descriptions and text fields get cut off. */
+.remotely-save-modal > * {
+  flex-shrink: 0;
+}
+
 .remotely-save-settings-header {
   display: flex;
   align-items: center;
@@ -50,6 +56,8 @@
 
 .remotely-save-settings-header .extra-setting-button {
   flex: 0 0 auto;
+  /* Obsidian 1.15 hides h1 in settings tabs: keep the button at the end of the row. */
+  margin-inline-start: auto;
 }
 
 .remotely-save-warning {
@@ -217,8 +225,15 @@
   width: 100%;
 }
 
-.is-mobile .remotely-save-settings .remotely-save-wide button {
+/* Higher specificity than Obsidian's stacked layout (containers up to 400px), which gives every
+   control width: 100%: the button would take the row and squeeze the text field to nothing. */
+.is-mobile
+  .remotely-save-settings
+  .remotely-save-wide.setting-item
+  .setting-item-control
+  button:not(.clickable-icon) {
   flex: 0 0 auto;
+  width: auto;
 }
 
 @container (max-width: 560px) {
@@ -256,7 +271,11 @@
     width: 100%;
   }
 
-  .remotely-save-settings .remotely-save-wide button {
+  .remotely-save-settings
+    .remotely-save-wide.setting-item
+    .setting-item-control
+    button:not(.clickable-icon) {
     flex: 0 0 auto;
+    width: auto;
   }
 }
