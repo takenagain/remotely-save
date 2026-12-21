@@ -6,20 +6,27 @@ import { type App, Modal, Notice, Setting } from "obsidian";
 import type { TransItemType } from "./i18n";
 import type RemotelySavePlugin from "./main"; // unavoidable
 import { stringToFragment } from "./misc";
+import { hasEncryptionPassword } from "./secrets";
+
+/**
+ * The new password: a secret in Obsidian's keychain (its name, "" for no
+ * password), or, without a keychain, the password itself.
+ */
+export type PasswordChange = { secretName: string } | { password: string };
 
 export class PasswordModal extends Modal {
   plugin: RemotelySavePlugin;
-  newPassword: string;
+  change: PasswordChange;
   encryptionMethodSetting: Setting;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
-    newPassword: string,
+    change: PasswordChange,
     encryptionMethodSetting: Setting
   ) {
     super(app);
     this.plugin = plugin;
-    this.newPassword = newPassword;
+    this.change = change;
     this.encryptionMethodSetting = encryptionMethodSetting;
   }
 
@@ -62,10 +69,16 @@ export class PasswordModal extends Modal {
       .addButton((button) => {
         button.setButtonText(t("modal_password_secondconfirm"));
         button.onClick(async () => {
-          this.plugin.settings.password = this.newPassword;
+          if ("secretName" in this.change) {
+            this.plugin.settings.passwordSecretName = this.change.secretName;
+            this.plugin.settings.password = "";
+          } else {
+            this.plugin.settings.password = this.change.password;
+            this.plugin.settings.passwordSecretName = "";
+          }
           this.encryptionMethodSetting.settingEl.toggleClass(
             "settings-encryption-method-hide",
-            this.newPassword === ""
+            !hasEncryptionPassword(this.plugin.settings)
           );
           await this.plugin.saveSettings();
           new Notice(t("modal_password_notice"));

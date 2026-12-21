@@ -17,6 +17,12 @@
  * Links from older versions (`data=<percent-encoded JSON>`, `vault=...`) are
  * still accepted. They carried part of the settings: only the transferable
  * settings they contain are applied, the rest is left as it is.
+ *
+ * Secrets: a link carries the VALUES of the access keys and the password
+ * (that is how a second device is set up), read from Obsidian's keychain at
+ * export time (getExportableSettings()). Keychain names are device-local and
+ * never exported. On import the values go into the receiving device's
+ * keychain (applySettingsLinkWithSecrets()).
  */
 
 import cloneDeep from "lodash/cloneDeep";
@@ -29,6 +35,15 @@ import {
   type RemotelySavePluginSettings,
   type S3Config,
 } from "./baseTypes";
+import {
+  SECRET_FIELDS,
+  type SecretField,
+  type SecretMigrationFailure,
+  type SecretStore,
+  getSecretName,
+  migrateSecrets,
+  withResolvedSecrets,
+} from "./secrets";
 import { DEFAULT_SETTINGS, normalizeSettings } from "./settingsModel";
 
 /** Settings copied to another device. Device-only state and debug options are not. */
@@ -120,6 +135,17 @@ export const getTransferableSettings = (
   return out;
 };
 
+/**
+ * The settings to put in a link: the secret values are read from the
+ * keychain. Throws SecretResolutionError when a named secret cannot be read,
+ * rather than exporting a link that would clear it on the other device.
+ */
+export const getExportableSettings = (
+  settings: RemotelySavePluginSettings,
+  store: SecretStore | undefined
+) => withResolvedSecrets(settings, store, "throw");
+
+/** `settings` must hold the secret values: see getExportableSettings(). */
 export const buildSettingsLink = (
   settings: RemotelySavePluginSettings,
   currentVaultName: string
@@ -134,7 +160,8 @@ export const buildSettingsLink = (
 };
 
 /**
- * Link and QR code (PNG data URL) for the current settings.
+ * Link and QR code (PNG data URL) for the current settings, with the secret
+ * values read from the keychain (see getExportableSettings()).
  *
  * Error correction level L keeps the code as sparse as possible: the code
  * is read from a screen, where nothing is damaged, and fewer, larger modules
@@ -142,9 +169,13 @@ export const buildSettingsLink = (
  */
 export const exportSettingsLinkAndQrCode = async (
   settings: RemotelySavePluginSettings,
-  currentVaultName: string
+  currentVaultName: string,
+  store: SecretStore | undefined
 ) => {
-  const rawUri = buildSettingsLink(settings, currentVaultName);
+  const rawUri = buildSettingsLink(
+    getExportableSettings(settings, store),
+    currentVaultName
+  );
   const imgUri = await QRCode.toDataURL(rawUri, {
     errorCorrectionLevel: "L",
     margin: 4,
@@ -209,9 +240,27 @@ export const parseSettingsLinkText = (
   return parseSettingsLink(params);
 };
 
+/** Whether a link sets (or, for version 2, resets) a secret's value. */
+const linkSetsSecret = (
+  link: SettingsLinkContent,
+  key: "password" | "s3AccessKeyID" | "s3SecretAccessKey"
+) => {
+  if (link.version === 2) {
+    return true;
+  }
+  if (key === "password") {
+    return key in link.data;
+  }
+  return isRecord(link.data.s3) && key in link.data.s3;
+};
+
 /**
  * The settings after applying an imported link. The current settings are
  * not modified. Only transferable settings are taken from the link.
+ *
+ * A secret whose value comes from the link loses its keychain name here: the
+ * value is in the plaintext field, ready for applySettingsLinkWithSecrets()
+ * to store it (or to stay there without a keychain).
  */
 export const applySettingsLink = (
   current: RemotelySavePluginSettings,
@@ -236,9 +285,55 @@ export const applySettingsLink = (
       nextS3[key] = DEFAULT_SETTINGS.s3[key];
     }
   }
+  if (linkSetsSecret(link, "s3AccessKeyID")) {
+    nextS3.s3AccessKeyIDSecretName = "";
+  }
+  if (linkSetsSecret(link, "s3SecretAccessKey")) {
+    nextS3.s3SecretAccessKeySecretName = "";
+  }
+  if (linkSetsSecret(link, "password")) {
+    next.passwordSecretName = "";
+  }
   // Values from the link are validated like values from disk.
   return normalizeSettings(next);
 };
+
+/**
+ * applySettingsLink(), then the imported secret values go into this device's
+ * keychain, under the same names as a migration would choose (src/secrets.ts),
+ * preferring the name this device already uses when it holds the same value.
+ * Without a keychain they stay in the plaintext fields. A secret that cannot
+ * be stored is reported in `failures` and kept in its plaintext field.
+ */
+export const applySettingsLinkWithSecrets = (
+  current: RemotelySavePluginSettings,
+  link: SettingsLinkContent,
+  store: SecretStore | undefined
+): {
+  settings: RemotelySavePluginSettings;
+  failures: SecretMigrationFailure[];
+} => {
+  const next = applySettingsLink(current, link);
+  if (store === undefined) {
+    return { settings: next, failures: [] };
+  }
+  const preferredNames: Partial<Record<SecretField, string>> = {};
+  for (const field of SECRET_FIELDS) {
+    preferredNames[field] = getSecretName(current, field);
+  }
+  const res = migrateSecrets(next, store, preferredNames);
+  return { settings: res.settings, failures: res.failures };
+};
+
+/**
+ * The current settings with the secret values read from the keychain, to
+ * compare with an imported link. A secret that cannot be read counts as
+ * empty (so an imported value shows as a change).
+ */
+export const settingsForImportComparison = (
+  current: RemotelySavePluginSettings,
+  store: SecretStore | undefined
+) => withResolvedSecrets(current, store, "empty");
 
 /**
  * Transferable settings whose value differs between two settings objects,

@@ -15,9 +15,20 @@ export type ServiceType = "s3";
 export interface S3Config {
   s3Endpoint: string;
   s3Region: string;
+  /**
+   * Plaintext value: "" once the key is in Obsidian's keychain (see
+   * s3AccessKeyIDSecretName). Filled from the keychain in the copy of the
+   * settings given to the S3 client (src/secrets.ts).
+   */
   s3AccessKeyID: string;
+  /** Plaintext value, see s3AccessKeyID. */
   s3SecretAccessKey: string;
   s3BucketName: string;
+
+  /** Name of the secret in Obsidian's keychain holding the access key ID; "" for none. */
+  s3AccessKeyIDSecretName?: string;
+  /** Name of the secret in Obsidian's keychain holding the secret access key; "" for none. */
+  s3SecretAccessKeySecretName?: string;
 
   forcePathStyle?: boolean;
   remotePrefix?: string;
@@ -44,7 +55,10 @@ export type CipherMethodType = "rclone-base64" | "openssl-base64" | "unknown";
 export interface RemotelySavePluginSettings {
   s3: S3Config;
 
+  /** Plaintext vault encryption password: "" once it is in Obsidian's keychain. */
   password: string;
+  /** Name of the secret in Obsidian's keychain holding the vault password; "" for none. */
+  passwordSecretName?: string;
   serviceType: ServiceType;
   currLogLevel?: string;
   autoRunEveryMilliseconds?: number;
@@ -109,7 +123,6 @@ export interface UploadedType {
   mtimeCli?: number;
 }
 
-export const DEFAULT_DEBUG_FOLDER = "_debug_remotely_save/";
 export const DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX =
   "sync_plans_hist_exported_on_";
 

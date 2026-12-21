@@ -22,6 +22,8 @@ export const DEFAULT_S3_CONFIG: S3Config = {
   s3AccessKeyID: "",
   s3SecretAccessKey: "",
   s3BucketName: "",
+  s3AccessKeyIDSecretName: "",
+  s3SecretAccessKeySecretName: "",
   forcePathStyle: false,
   remotePrefix: "",
   reverseProxyNoSignUrl: "",
@@ -50,6 +52,7 @@ const DELETE_DESTINATIONS = ["system", "obsidian"] as const;
 export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: DEFAULT_S3_CONFIG,
   password: "",
+  passwordSecretName: "",
   serviceType: "s3",
   currLogLevel: "info",
   autoRunEveryMilliseconds: -1,
@@ -131,6 +134,14 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
     s3AccessKeyID: asString(src.s3AccessKeyID, d.s3AccessKeyID),
     s3SecretAccessKey: asString(src.s3SecretAccessKey, d.s3SecretAccessKey),
     s3BucketName: asString(src.s3BucketName, d.s3BucketName),
+    s3AccessKeyIDSecretName: asString(
+      src.s3AccessKeyIDSecretName,
+      d.s3AccessKeyIDSecretName!
+    ),
+    s3SecretAccessKeySecretName: asString(
+      src.s3SecretAccessKeySecretName,
+      d.s3SecretAccessKeySecretName!
+    ),
     forcePathStyle: asBool(src.forcePathStyle, d.forcePathStyle!),
     remotePrefix: asString(src.remotePrefix, d.remotePrefix!),
     reverseProxyNoSignUrl: asString(
@@ -150,6 +161,8 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
  * - `conflictAction` keeps `keep_newer` or `keep_larger`; anything else
  *   (including `smart_conflict`) becomes `keep_newer` (C2).
  * - `concurrency` is clamped to 1 to 20, `protectModifyPercentage` to 0 to 100.
+ * - The secrets keep both forms: a plaintext value (older Obsidian, or not yet
+ *   moved) and the name of a secret in Obsidian's keychain (src/secrets.ts).
  * - Keys this version does not know, and dropped keys (DESIGN.md 14.3, for example the
  *   settings of removed remote services), are kept untouched and ignored.
  *
@@ -160,6 +173,11 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
   const d = DEFAULT_SETTINGS;
 
   const password = asString(src.password, d.password);
+  // Name of the keychain secret holding the password (src/secrets.ts).
+  const passwordSecretName = asString(
+    src.passwordSecretName,
+    d.passwordSecretName!
+  );
 
   let encryptionMethod: CipherMethodType;
   if (
@@ -170,12 +188,16 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
   } else {
     // Settings from versions before the method could be chosen: an existing
     // password was used with the old OpenSSL format.
-    encryptionMethod = password === "" ? "rclone-base64" : "openssl-base64";
+    encryptionMethod =
+      password === "" && passwordSecretName === ""
+        ? "rclone-base64"
+        : "openssl-base64";
   }
 
   const known: RemotelySavePluginSettings = {
     s3: normalizeS3Config(src.s3),
     password: password,
+    passwordSecretName: passwordSecretName,
     serviceType: "s3",
     currLogLevel: asString(src.currLogLevel, d.currLogLevel!),
     autoRunEveryMilliseconds: asNumber(

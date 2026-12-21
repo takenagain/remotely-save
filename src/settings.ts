@@ -5,6 +5,7 @@ import {
   Notice,
   Platform,
   PluginSettingTab,
+  SecretComponent,
   Setting,
   type TextComponent,
 } from "obsidian";
@@ -27,6 +28,7 @@ import {
 } from "./localdb";
 import type RemotelySavePlugin from "./main"; // unavoidable
 import { changeMobileStatusBar, stringToFragment } from "./misc";
+import { hasEncryptionPassword } from "./secrets";
 import {
   ChangeS3RemotePrefixModal,
   EncryptionMethodModal,
@@ -143,6 +145,8 @@ const renderS3ConnectionSection = (
 ) => {
   const { t, plugin } = ctx;
   const s3 = plugin.settings.s3;
+  // Obsidian's keychain (1.11.4+): the access keys are chosen as named secrets.
+  const store = plugin.getSecretStore();
 
   addSectionHeading(parent, t("settings_section_s3"));
   parent.createEl("p", {
@@ -157,6 +161,12 @@ const renderS3ConnectionSection = (
   if (!VALID_REQURL) {
     parent.createEl("p", {
       text: t("settings_s3_cors"),
+      cls: "setting-item-description",
+    });
+  }
+  if (store === undefined) {
+    parent.createEl("p", {
+      text: t("settings_secrets_fallback"),
       cls: "setting-item-description",
     });
   }
@@ -216,26 +226,69 @@ const renderS3ConnectionSection = (
       s3.s3BucketName = v;
     }
   );
-  addS3Text(
-    t("settings_s3_accesskeyid"),
-    t("settings_s3_accesskeyid_desc"),
-    "",
-    () => s3.s3AccessKeyID,
-    (v) => {
-      s3.s3AccessKeyID = v;
-    },
-    true
-  );
-  addS3Text(
-    t("settings_s3_secretaccesskey"),
-    t("settings_s3_secretaccesskey_desc"),
-    "",
-    () => s3.s3SecretAccessKey,
-    (v) => {
-      s3.s3SecretAccessKey = v;
-    },
-    true
-  );
+  /** A secret chosen (or created) in Obsidian's keychain; the setting keeps its name. */
+  const addS3Secret = (
+    name: string,
+    desc: string,
+    get: () => string,
+    set: (secretName: string) => void
+  ) =>
+    new Setting(parent)
+      .setName(name)
+      .setDesc(desc)
+      .addComponent((el) =>
+        new SecretComponent(ctx.app, el).setValue(get()).onChange(async (v) => {
+          set(v ?? "");
+          await plugin.saveSettings();
+        })
+      );
+
+  if (store !== undefined) {
+    // Choosing a secret also drops a plaintext value left in data.json
+    // (one the load could not move to the keychain).
+    addS3Secret(
+      t("settings_s3_accesskeyid"),
+      t("settings_s3_accesskeyid_secret_desc"),
+      () => s3.s3AccessKeyIDSecretName ?? "",
+      (v) => {
+        s3.s3AccessKeyIDSecretName = v;
+        s3.s3AccessKeyID = "";
+      }
+    );
+    addS3Secret(
+      t("settings_s3_secretaccesskey"),
+      t("settings_s3_secretaccesskey_secret_desc"),
+      () => s3.s3SecretAccessKeySecretName ?? "",
+      (v) => {
+        s3.s3SecretAccessKeySecretName = v;
+        s3.s3SecretAccessKey = "";
+      }
+    );
+  } else {
+    // No keychain: the values are kept in data.json, as before.
+    addS3Text(
+      t("settings_s3_accesskeyid"),
+      t("settings_s3_accesskeyid_desc"),
+      "",
+      () => s3.s3AccessKeyID,
+      (v) => {
+        s3.s3AccessKeyID = v;
+        s3.s3AccessKeyIDSecretName = "";
+      },
+      true
+    );
+    addS3Text(
+      t("settings_s3_secretaccesskey"),
+      t("settings_s3_secretaccesskey_desc"),
+      "",
+      () => s3.s3SecretAccessKey,
+      (v) => {
+        s3.s3SecretAccessKey = v;
+        s3.s3SecretAccessKeySecretName = "";
+      },
+      true
+    );
+  }
 
   new Setting(parent)
     .setName(t("settings_checkonnectivity"))
@@ -243,8 +296,19 @@ const renderS3ConnectionSection = (
     .addButton((button) => {
       button.setButtonText(t("settings_checkonnectivity_button"));
       button.onClick(async () => {
+        let resolved: ReturnType<typeof plugin.getResolvedSettings>;
+        try {
+          resolved = plugin.getResolvedSettings();
+        } catch (e) {
+          const msg = plugin.describeSecretError(e);
+          if (msg === undefined) {
+            throw e;
+          }
+          new Notice(msg, 15 * 1000);
+          return;
+        }
         new Notice(t("settings_checkonnectivity_checking"));
-        const client = getClient(plugin.settings, ctx.app.vault.getName(), () =>
+        const client = getClient(resolved, ctx.app.vault.getName(), () =>
           plugin.saveSettings()
         );
         const errors = { msg: "" };
@@ -297,37 +361,96 @@ const renderEncryptionSettings = (
   const { t, plugin, app } = ctx;
   const passwordSetting = new Setting(parent);
   const encryptionMethodSetting = new Setting(parent);
+  const store = plugin.getSecretStore();
 
-  let newPassword = `${plugin.settings.password}`;
-  passwordSetting
-    .setName(t("settings_password"))
-    .setDesc(t("settings_password_desc"))
-    .setClass(WIDE_ROW)
-    .addText((text) => {
-      wrapTextWithPasswordHide(text);
-      text.inputEl.setAttribute("autocomplete", "off");
-      text
-        .setPlaceholder("")
-        .setValue(`${plugin.settings.password}`)
-        .onChange(async (value) => {
-          newPassword = value.trim();
-        });
-    })
-    .addButton((button) => {
-      button.setButtonText(t("confirm"));
-      button.onClick(async () => {
-        new PasswordModal(
-          app,
-          plugin,
-          newPassword,
-          encryptionMethodSetting
-        ).open();
+  if (store !== undefined) {
+    // The password is a secret in Obsidian's keychain. Choosing another one
+    // changes the password: it is applied only after the PasswordModal
+    // confirmation, as before.
+    let newSecretName = plugin.settings.passwordSecretName ?? "";
+    const confirmSecret = (secretName: string) => {
+      if (
+        secretName === (plugin.settings.passwordSecretName ?? "") &&
+        plugin.settings.password === ""
+      ) {
+        new Notice(t("settings_password_unchanged"));
+        return;
+      }
+      if (secretName !== "") {
+        const value = store.getSecret(secretName);
+        if (value === null || value === "") {
+          new Notice(
+            t(
+              value === null ? "secrets_error_missing" : "secrets_error_empty",
+              {
+                pluginName: plugin.manifest.name,
+                field: t("settings_password"),
+                name: secretName,
+              }
+            ),
+            15 * 1000
+          );
+          return;
+        }
+      }
+      new PasswordModal(
+        app,
+        plugin,
+        { secretName },
+        encryptionMethodSetting
+      ).open();
+    };
+    passwordSetting
+      .setName(t("settings_password"))
+      .setDesc(t("settings_password_secret_desc"))
+      .addComponent((el) =>
+        new SecretComponent(app, el).setValue(newSecretName).onChange((v) => {
+          newSecretName = v ?? "";
+        })
+      )
+      .addExtraButton((button) => {
+        button
+          .setIcon("x")
+          .setTooltip(t("settings_password_secret_none"))
+          .onClick(() => confirmSecret(""));
+      })
+      .addButton((button) => {
+        button.setButtonText(t("confirm"));
+        button.onClick(() => confirmSecret(newSecretName));
       });
-    });
+  } else {
+    // No keychain: the password is kept in data.json, as before.
+    let newPassword = `${plugin.settings.password}`;
+    passwordSetting
+      .setName(t("settings_password"))
+      .setDesc(t("settings_password_desc"))
+      .setClass(WIDE_ROW)
+      .addText((text) => {
+        wrapTextWithPasswordHide(text);
+        text.inputEl.setAttribute("autocomplete", "off");
+        text
+          .setPlaceholder("")
+          .setValue(`${plugin.settings.password}`)
+          .onChange(async (value) => {
+            newPassword = value.trim();
+          });
+      })
+      .addButton((button) => {
+        button.setButtonText(t("confirm"));
+        button.onClick(async () => {
+          new PasswordModal(
+            app,
+            plugin,
+            { password: newPassword },
+            encryptionMethodSetting
+          ).open();
+        });
+      });
+  }
 
   encryptionMethodSetting.settingEl.toggleClass(
     "settings-encryption-method-hide",
-    plugin.settings.password === ""
+    !hasEncryptionPassword(plugin.settings)
   );
   encryptionMethodSetting
     .setName(t("settings_encryptionmethod"))
@@ -343,7 +466,7 @@ const renderEncryptionSettings = (
         .onChange(async (val: string) => {
           plugin.settings.encryptionMethod = val as CipherMethodType;
           await plugin.saveSettings();
-          if (plugin.settings.password !== "") {
+          if (hasEncryptionPassword(plugin.settings)) {
             new EncryptionMethodModal(app, plugin).open();
           }
         });
@@ -820,14 +943,15 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     .setDesc(stringToFragment(t("settings_viewconsolelog_desc")));
 
   const exportSyncPlans = async (howMany: number, onlyChange: boolean) => {
-    await exportVaultSyncPlansToFiles(
+    const exported = await exportVaultSyncPlansToFiles(
       plugin.db,
       app.vault,
       plugin.vaultRandomID,
       howMany,
-      onlyChange
+      onlyChange,
+      `${plugin.manifest.dir}/debug/`
     );
-    new Notice(t("settings_syncplans_notice"));
+    new Notice(t("settings_syncplans_notice", { path: exported }));
   };
   const syncPlansSetting = new Setting(parent)
     .setName(t("settings_syncplans"))

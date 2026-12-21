@@ -9,9 +9,11 @@ import type { TransItemType } from "./i18n";
 import {
   type SettingsLinkContent,
   applySettingsLink,
+  applySettingsLinkWithSecrets,
   exportSettingsLinkAndQrCode,
   listChangedTransferableSettings,
   parseSettingsLinkText,
+  settingsForImportComparison,
 } from "./importExport";
 import type RemotelySavePlugin from "./main"; // unavoidable
 
@@ -76,8 +78,15 @@ export class ImportSettingsModal extends Modal {
     const { contentEl } = this;
     const t = (x: TransItemType, vars?: any) => this.plugin.i18n.t(x, vars);
 
-    const next = applySettingsLink(this.plugin.settings, this.link);
-    const changed = listChangedTransferableSettings(this.plugin.settings, next);
+    // Compared by value: the secrets of both sides are read from the keychain.
+    const store = this.plugin.getSecretStore();
+    const changed = listChangedTransferableSettings(
+      settingsForImportComparison(this.plugin.settings, store),
+      settingsForImportComparison(
+        applySettingsLink(this.plugin.settings, this.link),
+        store
+      )
+    );
 
     contentEl.addClass("remotely-save-modal");
     contentEl.createEl("h2", { text: t("modal_import_title") });
@@ -115,14 +124,18 @@ export class ImportSettingsModal extends Modal {
         button.setCta();
         button.setDisabled(changed.length === 0);
         button.onClick(async () => {
-          this.plugin.settings = applySettingsLink(
+          // The imported secret values go into this device's keychain.
+          const { settings, failures } = applySettingsLinkWithSecrets(
             this.plugin.settings,
-            this.link
+            this.link,
+            this.plugin.getSecretStore()
           );
+          this.plugin.settings = settings;
           await this.plugin.saveSettings();
           new Notice(
             t("modal_import_done", { manifestName: this.plugin.manifest.name })
           );
+          this.plugin.reportSecretMigrationFailures(failures);
           this.close();
           this.onImported?.();
         });
@@ -167,16 +180,36 @@ export class SettingsTransferModal extends Modal {
       cls: "setting-item-description",
     });
     const qrDiv = contentEl.createDiv({ cls: "remotely-save-qrcode" });
+    // The link carries the secret values, read from the keychain now.
+    // A secret that cannot be read stops the export: a link without it
+    // would clear it on the other device.
+    const exportLink = async () => {
+      try {
+        return await exportSettingsLinkAndQrCode(
+          this.plugin.settings,
+          this.app.vault.getName(),
+          this.plugin.getSecretStore()
+        );
+      } catch (e) {
+        const msg = this.plugin.describeSecretError(e);
+        if (msg === undefined) {
+          throw e;
+        }
+        new Notice(msg, 15 * 1000);
+        return undefined;
+      }
+    };
     new Setting(contentEl)
       .setClass("remotely-save-transfer-buttons")
       .addButton((button) => {
         // The QR code shows the secrets on screen: only on request.
         button.setButtonText(t("modal_transfer_show_qr"));
         button.onClick(async () => {
-          const { imgUri } = await exportSettingsLinkAndQrCode(
-            this.plugin.settings,
-            this.app.vault.getName()
-          );
+          const exported = await exportLink();
+          if (exported === undefined) {
+            return;
+          }
+          const { imgUri } = exported;
           qrDiv.empty();
           qrDiv.createEl("img", {
             cls: "remotely-save-qrcode-img",
@@ -188,11 +221,11 @@ export class SettingsTransferModal extends Modal {
       .addButton((button) => {
         button.setButtonText(t("modal_transfer_copy"));
         button.onClick(async () => {
-          const { rawUri } = await exportSettingsLinkAndQrCode(
-            this.plugin.settings,
-            this.app.vault.getName()
-          );
-          await navigator.clipboard.writeText(rawUri);
+          const exported = await exportLink();
+          if (exported === undefined) {
+            return;
+          }
+          await navigator.clipboard.writeText(exported.rawUri);
           new Notice(t("modal_transfer_copied"));
         });
       });

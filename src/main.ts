@@ -36,6 +36,15 @@ import {
   upsertPluginVersionByVault,
 } from "./localdb";
 import { changeMobileStatusBar } from "./misc";
+import {
+  type SecretField,
+  type SecretMigrationFailure,
+  SecretResolutionError,
+  type SecretStore,
+  getSecretStore,
+  migrateSecrets,
+  withResolvedSecrets,
+} from "./secrets";
 import { RemotelySaveSettingTab } from "./settings";
 import { normalizeSettings, toEngineSettings } from "./settingsModel";
 import { ImportSettingsModal } from "./settingsTransfer";
@@ -120,6 +129,10 @@ export default class RemotelySavePlugin extends Plugin {
 
   /** Device-local sync history of the engine (DESIGN.md section 13). */
   syncHistory = new IdbHistoryStore();
+  /** A missing-secret notice was already shown for an automatic sync. */
+  private secretErrorShown = false;
+  /** Secrets the load could not move to the keychain, until reported. */
+  private secretMigrationFailures: SecretMigrationFailure[] = [];
   private syncVaultId?: string;
 
   /**
@@ -193,9 +206,12 @@ export default class RemotelySavePlugin extends Plugin {
     let remote: S3RemoteStore | undefined = undefined;
     let result: SyncResult | undefined = undefined;
     try {
+      // Secrets from the keychain; a missing one throws here, before the
+      // engine could see an empty password.
+      const resolved = this.getResolvedSettings();
       remote = createS3RemoteStore(
-        this.settings.s3,
-        this.settings.password ?? "",
+        resolved.s3,
+        resolved.password ?? "",
         this.settings.encryptionMethod ?? "rclone-base64"
       );
       const local = new ObsidianLocalStore(this.app.vault, {
@@ -247,15 +263,30 @@ export default class RemotelySavePlugin extends Plugin {
         }
       );
     } catch (e) {
-      // runSync never throws; this is building the stores or the vault id.
+      // runSync never throws; this is reading the secrets, building the
+      // stores or the vault id.
       console.error(e);
-      notice(
-        t("syncrun_failed", {
-          pluginName,
-          message: (e as Error)?.message ?? String(e),
-        }),
-        10 * 1000
-      );
+      const secretMsg = this.describeSecretError(e);
+      if (secretMsg !== undefined) {
+        // Shown for automatic runs too (once per load): nothing syncs until
+        // the secret is fixed.
+        if (
+          triggerSource === "manual" ||
+          triggerSource === "dry" ||
+          !this.secretErrorShown
+        ) {
+          this.secretErrorShown = true;
+          new Notice(secretMsg, 15 * 1000);
+        }
+      } else {
+        notice(
+          t("syncrun_failed", {
+            pluginName,
+            message: (e as Error)?.message ?? String(e),
+          }),
+          10 * 1000
+        );
+      }
     } finally {
       try {
         await remote?.close();
@@ -452,6 +483,8 @@ export default class RemotelySavePlugin extends Plugin {
     const t = (x: TransItemType, vars?: any) => {
       return this.i18n.t(x, vars);
     };
+    this.reportSecretMigrationFailures(this.secretMigrationFailures);
+    this.secretMigrationFailures = [];
 
     // Registered as early as possible: when a settings link or QR code opens
     // Obsidian from cold, the link arrives while the plugins are still loading.
@@ -559,14 +592,15 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_1_only_change"),
       icon: iconNameLogs,
       callback: async () => {
-        await exportVaultSyncPlansToFiles(
+        const exported = await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
           this.vaultRandomID,
           1,
-          true
+          true,
+          `${this.manifest.dir}/debug/`
         );
-        new Notice(t("settings_syncplans_notice"));
+        new Notice(t("settings_syncplans_notice", { path: exported }));
       },
     });
 
@@ -575,14 +609,15 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_1"),
       icon: iconNameLogs,
       callback: async () => {
-        await exportVaultSyncPlansToFiles(
+        const exported = await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
           this.vaultRandomID,
           1,
-          false
+          false,
+          `${this.manifest.dir}/debug/`
         );
-        new Notice(t("settings_syncplans_notice"));
+        new Notice(t("settings_syncplans_notice", { path: exported }));
       },
     });
 
@@ -591,14 +626,15 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_5"),
       icon: iconNameLogs,
       callback: async () => {
-        await exportVaultSyncPlansToFiles(
+        const exported = await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
           this.vaultRandomID,
           5,
-          false
+          false,
+          `${this.manifest.dir}/debug/`
         );
-        new Notice(t("settings_syncplans_notice"));
+        new Notice(t("settings_syncplans_notice", { path: exported }));
       },
     });
 
@@ -607,14 +643,15 @@ export default class RemotelySavePlugin extends Plugin {
       name: t("command_exportsyncplans_all"),
       icon: iconNameLogs,
       callback: async () => {
-        await exportVaultSyncPlansToFiles(
+        const exported = await exportVaultSyncPlansToFiles(
           this.db,
           this.app.vault,
           this.vaultRandomID,
           -1,
-          false
+          false,
+          `${this.manifest.dir}/debug/`
         );
-        new Notice(t("settings_syncplans_notice"));
+        new Notice(t("settings_syncplans_notice", { path: exported }));
       },
     });
 
@@ -660,8 +697,86 @@ export default class RemotelySavePlugin extends Plugin {
     this.settings = normalizeSettings(
       messyConfigToNormal(await this.loadData())
     );
+    this.moveSecretsToKeychain();
 
     await this.saveSettings();
+  }
+
+  /** Obsidian's keychain, or undefined before Obsidian 1.11.4. */
+  getSecretStore(): SecretStore | undefined {
+    return getSecretStore(this.app);
+  }
+
+  /**
+   * A copy of the settings with the secret values read from the keychain,
+   * for the S3 client and the sync engine. Throws SecretResolutionError when
+   * a secret named in the settings cannot be read.
+   */
+  getResolvedSettings(): RemotelySavePluginSettings {
+    return withResolvedSecrets(this.settings, this.getSecretStore());
+  }
+
+  /**
+   * Plaintext secrets still in the settings go into the keychain (src/secrets.ts):
+   * each is read back before its plaintext is blanked, and the caller saves.
+   * A crash before the save leaves the plaintext in data.json; the next load
+   * finds the stored values and reuses their names.
+   */
+  moveSecretsToKeychain() {
+    const store = this.getSecretStore();
+    if (store === undefined) {
+      return;
+    }
+    const res = migrateSecrets(this.settings, store);
+    this.settings = res.settings;
+    // Reported by onload() once i18n is ready.
+    this.secretMigrationFailures = res.failures;
+  }
+
+  /** Tell the user which secrets stay in data.json, and log why. */
+  reportSecretMigrationFailures(failures: SecretMigrationFailure[]) {
+    for (const f of failures) {
+      console.warn(
+        `${this.manifest.name}: ${f.field} stays in the plugin data file: ${f.message}`
+      );
+      new Notice(
+        this.i18n.t("secrets_migration_failed", {
+          pluginName: this.manifest.name,
+          field: this.secretFieldLabel(f.field),
+        }),
+        15 * 1000
+      );
+    }
+  }
+
+  secretFieldLabel(field: SecretField): string {
+    const key: TransItemType =
+      field === "accessKeyId"
+        ? "settings_s3_accesskeyid"
+        : field === "secretAccessKey"
+          ? "settings_s3_secretaccesskey"
+          : "settings_password";
+    return this.i18n.t(key);
+  }
+
+  /** User-facing text for a SecretResolutionError, else undefined. */
+  describeSecretError(e: unknown): string | undefined {
+    if (!(e instanceof SecretResolutionError)) {
+      return undefined;
+    }
+    const vars = {
+      pluginName: this.manifest.name,
+      field: this.secretFieldLabel(e.field),
+      name: e.secretName,
+    };
+    switch (e.reason) {
+      case "missing":
+        return this.i18n.t("secrets_error_missing", vars);
+      case "empty":
+        return this.i18n.t("secrets_error_empty", vars);
+      case "no_store":
+        return this.i18n.t("secrets_error_no_store", vars);
+    }
   }
 
   async saveSettings() {
