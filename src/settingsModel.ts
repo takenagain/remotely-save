@@ -9,13 +9,12 @@ import cloneDeep from "lodash/cloneDeep";
 import type {
   CipherMethodType,
   ConflictActionType,
-  EmptyFolderCleanType,
-  ProfilerConfig,
   RemotelySavePluginSettings,
   S3Config,
   SyncModeType,
 } from "./baseTypes";
 import type { LangTypeAndAuto } from "./i18n";
+import type { EngineSettings } from "./sync/types";
 
 export const DEFAULT_S3_CONFIG: S3Config = {
   s3Endpoint: "",
@@ -23,26 +22,16 @@ export const DEFAULT_S3_CONFIG: S3Config = {
   s3AccessKeyID: "",
   s3SecretAccessKey: "",
   s3BucketName: "",
-  bypassCorsLocally: true,
-  partsConcurrency: 20,
   forcePathStyle: false,
   remotePrefix: "",
-  useAccurateMTime: false, // every listed object costs one extra HEAD request
   reverseProxyNoSignUrl: "",
-  generateFolderObject: false,
-};
-
-export const DEFAULT_PROFILER_CONFIG: ProfilerConfig = {
-  enable: false,
-  enablePrinting: false,
-  recordSize: false,
 };
 
 /** The sync modes shown in the settings screen, in display order. */
 export const SYNC_MODES: readonly SyncModeType[] = [
   "bidirectional",
-  "incremental_pull_only",
-  "incremental_push_only",
+  "pull",
+  "push",
 ];
 
 /** The conflict actions shown in the settings screen, in display order. */
@@ -58,11 +47,6 @@ const CIPHER_METHODS: readonly CipherMethodType[] = [
 
 const DELETE_DESTINATIONS = ["system", "obsidian"] as const;
 
-const EMPTY_FOLDER_CLEAN_TYPES: readonly EmptyFolderCleanType[] = [
-  "skip",
-  "clean_both",
-];
-
 export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: DEFAULT_S3_CONFIG,
   password: "",
@@ -71,27 +55,38 @@ export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   autoRunEveryMilliseconds: -1,
   initRunAfterMilliseconds: -1,
   syncOnSaveAfterMilliseconds: -1,
-  agreeToUploadExtraMetadata: true,
   concurrency: 5,
   syncConfigDir: false,
-  syncBookmarks: false,
-  syncUnderscoreItems: false,
   lang: "auto",
-  logToDB: false,
   skipSizeLargerThan: -1,
   ignorePaths: [],
-  onlyAllowPaths: [],
   enableStatusBarInfo: true,
   deleteToWhere: "system",
-  agreeToUseSyncV3: false,
   conflictAction: "keep_newer",
-  howToCleanEmptyFolder: "clean_both",
-  protectModifyPercentage: 50,
+  protectModifyPercentage: 10,
   syncDirection: "bidirectional",
   obfuscateSettingFile: true,
   enableMobileStatusBar: false,
   encryptionMethod: "rclone-base64",
-  profiler: DEFAULT_PROFILER_CONFIG,
+};
+
+/**
+ * REQUIREMENTS.md M8: the old one-way values map to the two one-way modes, anything else to
+ * bidirectional.
+ */
+export const normalizeSyncDirection = (x: unknown): SyncModeType => {
+  switch (x) {
+    case "pull":
+    case "incremental_pull_only":
+    case "incremental_pull_and_delete_only":
+      return "pull";
+    case "push":
+    case "incremental_push_only":
+    case "incremental_push_and_delete_only":
+      return "push";
+    default:
+      return "bidirectional";
+  }
 };
 
 type UnknownRecord = Record<string, unknown>;
@@ -108,8 +103,10 @@ const asString = (x: unknown, fallback: string) =>
 const asNumber = (x: unknown, fallback: number) =>
   typeof x === "number" && Number.isFinite(x) ? x : fallback;
 
-const asPositiveInt = (x: unknown, fallback: number) =>
-  typeof x === "number" && Number.isInteger(x) && x > 0 ? x : fallback;
+const clamped = (x: unknown, min: number, max: number, fallback: number) =>
+  typeof x === "number" && Number.isFinite(x)
+    ? Math.min(max, Math.max(min, x))
+    : fallback;
 
 const asStringList = (x: unknown): string[] =>
   Array.isArray(x) ? x.filter((y): y is string => typeof y === "string") : [];
@@ -127,40 +124,34 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
   const src = isRecord(raw) ? raw : {};
   const d = DEFAULT_S3_CONFIG;
   return {
-    // keep sub-keys this version does not know about
+    // keep sub-keys this version does not know about, and dropped ones (DESIGN.md 14.3)
     ...(cloneDeep(src) as Partial<S3Config>),
     s3Endpoint: asString(src.s3Endpoint, d.s3Endpoint),
     s3Region: asString(src.s3Region, d.s3Region),
     s3AccessKeyID: asString(src.s3AccessKeyID, d.s3AccessKeyID),
     s3SecretAccessKey: asString(src.s3SecretAccessKey, d.s3SecretAccessKey),
     s3BucketName: asString(src.s3BucketName, d.s3BucketName),
-    bypassCorsLocally: asBool(src.bypassCorsLocally, d.bypassCorsLocally!),
-    partsConcurrency: asPositiveInt(src.partsConcurrency, d.partsConcurrency!),
     forcePathStyle: asBool(src.forcePathStyle, d.forcePathStyle!),
     remotePrefix: asString(src.remotePrefix, d.remotePrefix!),
-    useAccurateMTime: asBool(src.useAccurateMTime, d.useAccurateMTime!),
     reverseProxyNoSignUrl: asString(
       src.reverseProxyNoSignUrl,
       d.reverseProxyNoSignUrl!
-    ),
-    generateFolderObject: asBool(
-      src.generateFolderObject,
-      d.generateFolderObject!
     ),
   };
 };
 
 /**
- * Turn anything found in data.json (or an import) into valid settings.
+ * Turn anything found in data.json (or an import) into valid settings
+ * (docs/engine/DESIGN.md section 14).
  *
  * - Missing or malformed values get their defaults.
  * - The remote is always S3: any other `serviceType` becomes `s3`.
- * - `syncDirection` keeps one of the three supported modes; anything else
- *   (including the old "... and delete" modes) becomes `bidirectional`.
+ * - `syncDirection` maps legacy values (REQUIREMENTS.md M8).
  * - `conflictAction` keeps `keep_newer` or `keep_larger`; anything else
- *   (including `smart_conflict`) becomes `keep_newer`.
- * - Keys this version does not know (for example the settings of removed
- *   remote services) are kept untouched, so nothing on disk is lost.
+ *   (including `smart_conflict`) becomes `keep_newer` (C2).
+ * - `concurrency` is clamped to 1 to 20, `protectModifyPercentage` to 0 to 100.
+ * - Keys this version does not know, and dropped keys (DESIGN.md 14.3, for example the
+ *   settings of removed remote services), are kept untouched and ignored.
  *
  * The input is never modified.
  */
@@ -182,8 +173,6 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
     encryptionMethod = password === "" ? "rclone-base64" : "openssl-base64";
   }
 
-  const profilerRaw = isRecord(src.profiler) ? src.profiler : {};
-
   const known: RemotelySavePluginSettings = {
     s3: normalizeS3Config(src.s3),
     password: password,
@@ -201,42 +190,24 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
       src.syncOnSaveAfterMilliseconds,
       d.syncOnSaveAfterMilliseconds!
     ),
-    agreeToUploadExtraMetadata: asBool(
-      src.agreeToUploadExtraMetadata,
-      d.agreeToUploadExtraMetadata!
-    ),
-    concurrency: asPositiveInt(src.concurrency, d.concurrency!),
+    concurrency: Math.round(clamped(src.concurrency, 1, 20, d.concurrency!)),
     syncConfigDir: asBool(src.syncConfigDir, d.syncConfigDir!),
-    syncBookmarks: asBool(src.syncBookmarks, d.syncBookmarks!),
-    syncUnderscoreItems: asBool(
-      src.syncUnderscoreItems,
-      d.syncUnderscoreItems!
-    ),
     lang: asString(src.lang, d.lang!) as LangTypeAndAuto,
-    logToDB: false, // deprecated, always off
     skipSizeLargerThan: asNumber(src.skipSizeLargerThan, d.skipSizeLargerThan!),
     ignorePaths: asStringList(src.ignorePaths),
-    onlyAllowPaths: asStringList(src.onlyAllowPaths),
     enableStatusBarInfo: asBool(
       src.enableStatusBarInfo,
       d.enableStatusBarInfo!
     ),
     deleteToWhere: oneOf(src.deleteToWhere, DELETE_DESTINATIONS, "system"),
-    agreeToUseSyncV3: asBool(src.agreeToUseSyncV3, d.agreeToUseSyncV3!),
     conflictAction: oneOf(src.conflictAction, CONFLICT_ACTIONS, "keep_newer"),
-    howToCleanEmptyFolder: oneOf(
-      src.howToCleanEmptyFolder,
-      EMPTY_FOLDER_CLEAN_TYPES,
-      "clean_both"
-    ),
-    protectModifyPercentage: Math.min(
+    protectModifyPercentage: clamped(
+      src.protectModifyPercentage,
+      0,
       100,
-      Math.max(
-        0,
-        asNumber(src.protectModifyPercentage, d.protectModifyPercentage!)
-      )
+      d.protectModifyPercentage!
     ),
-    syncDirection: oneOf(src.syncDirection, SYNC_MODES, "bidirectional"),
+    syncDirection: normalizeSyncDirection(src.syncDirection),
     obfuscateSettingFile: asBool(
       src.obfuscateSettingFile,
       d.obfuscateSettingFile!
@@ -246,11 +217,6 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
       d.enableMobileStatusBar!
     ),
     encryptionMethod: encryptionMethod,
-    profiler: {
-      enable: asBool(profilerRaw.enable, false),
-      enablePrinting: asBool(profilerRaw.enablePrinting, false),
-      recordSize: asBool(profilerRaw.recordSize, false),
-    },
   };
 
   // Unknown keys first, so every known key is replaced by its normalised value.
@@ -259,3 +225,18 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
     known
   ) as unknown as RemotelySavePluginSettings;
 };
+
+/** The settings the sync engine reads (DESIGN.md 14.1), from normalised plugin settings. */
+export const toEngineSettings = (
+  s: RemotelySavePluginSettings
+): EngineSettings => ({
+  syncDirection: s.syncDirection ?? "bidirectional",
+  syncConfigDir: s.syncConfigDir ?? false,
+  conflictAction: s.conflictAction ?? "keep_newer",
+  concurrency: s.concurrency ?? 5,
+  protectModifyPercentage: s.protectModifyPercentage ?? 10,
+  ignorePaths: (s.ignorePaths ?? []).filter((x) => x.trim() !== ""),
+  skipSizeLargerThan:
+    (s.skipSizeLargerThan ?? -1) > 0 ? s.skipSizeLargerThan! : -1,
+  deleteToWhere: s.deleteToWhere ?? "system",
+});

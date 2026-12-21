@@ -7,24 +7,19 @@ import {
   PluginSettingTab,
   Setting,
   type TextComponent,
-  requireApiVersion,
 } from "obsidian";
 import type {
   CipherMethodType,
   ConflictActionType,
   SyncModeType,
 } from "./baseTypes";
-import { API_VER_ENSURE_REQURL_OK, VALID_REQURL } from "./baseTypesObs";
+import { VALID_REQURL } from "./baseTypesObs";
 import { messyConfigToNormal } from "./configPersist";
-import {
-  exportVaultProfilerResultsToFiles,
-  exportVaultSyncPlansToFiles,
-} from "./debugMode";
+import { exportVaultSyncPlansToFiles } from "./debugMode";
 import { getClient } from "./fsGetter";
 import { simpleTransRemotePrefix } from "./fsS3";
 import type { TransItemType } from "./i18n";
 import {
-  clearAllPrevSyncRecordByVault,
   clearAllSyncPlanRecords,
   destroyDBs,
   upsertLastFailedSyncTimeByVault,
@@ -38,11 +33,7 @@ import {
   PasswordModal,
   SyncConfigDirModal,
 } from "./settingsModals";
-import {
-  CONFLICT_ACTIONS,
-  DEFAULT_PROFILER_CONFIG,
-  SYNC_MODES,
-} from "./settingsModel";
+import { CONFLICT_ACTIONS, SYNC_MODES } from "./settingsModel";
 import { SettingsTransferModal } from "./settingsTransfer";
 
 const getEyesElements = () => {
@@ -158,6 +149,11 @@ const renderS3ConnectionSection = (
     text: t("settings_s3_intro"),
     cls: "setting-item-description",
   });
+  // DESIGN.md 14.2: these settings make up the remote identity.
+  parent.createEl("p", {
+    text: t("settings_identity_change_warning"),
+    cls: "setting-item-description",
+  });
   if (!VALID_REQURL) {
     parent.createEl("p", {
       text: t("settings_s3_cors"),
@@ -271,8 +267,8 @@ const renderS3ConnectionSection = (
 
 const SYNC_MODE_LABELS: Record<SyncModeType, TransItemType> = {
   bidirectional: "settings_syncmode_bidirectional",
-  incremental_pull_only: "settings_syncmode_pull",
-  incremental_push_only: "settings_syncmode_push",
+  pull: "settings_syncmode_pull",
+  push: "settings_syncmode_push",
 };
 
 /** Engine setting: the sync mode. */
@@ -339,7 +335,10 @@ const renderEncryptionSettings = (
     .addDropdown((dropdown) => {
       dropdown
         .addOption("rclone-base64", t("settings_encryptionmethod_rclone"))
-        .addOption("openssl-base64", t("settings_encryptionmethod_openssl"))
+        .addOption(
+          "openssl-base64",
+          t("settings_encryptionmethod_openssl_unsupported")
+        )
         .setValue(plugin.settings.encryptionMethod ?? "rclone-base64")
         .onChange(async (val: string) => {
           plugin.settings.encryptionMethod = val as CipherMethodType;
@@ -515,52 +514,6 @@ const renderRemoteStorageGroup = (
         new ChangeS3RemotePrefixModal(app, plugin, prefix, ctx.refresh).open();
       });
     });
-
-  addEnableDisableDropdown(
-    ctx,
-    new Setting(parent)
-      .setName(t("settings_s3_accuratemtime"))
-      .setDesc(t("settings_s3_accuratemtime_desc")),
-    () => s3.useAccurateMTime ?? false,
-    (val) => {
-      s3.useAccurateMTime = val;
-    }
-  );
-
-  new Setting(parent)
-    .setName(t("settings_s3_headconcurrency"))
-    .setDesc(t("settings_s3_headconcurrency_desc"))
-    .addDropdown((dropdown) => {
-      for (const n of [1, 2, 3, 5, 10, 15, 20]) {
-        dropdown.addOption(
-          `${n}`,
-          n === 20 ? t("settings_default_suffix", { value: `${n}` }) : `${n}`
-        );
-      }
-      dropdown
-        .setValue(`${s3.partsConcurrency ?? 20}`)
-        .onChange(async (val) => {
-          s3.partsConcurrency = Number.parseInt(val);
-          await plugin.saveSettings();
-        });
-    });
-
-  new Setting(parent)
-    .setName(t("settings_s3_generatefolderobject"))
-    .setDesc(t("settings_s3_generatefolderobject_desc"))
-    .addDropdown((dropdown) => {
-      dropdown
-        .addOption(
-          "notgenerate",
-          t("settings_s3_generatefolderobject_notgenerate")
-        )
-        .addOption("generate", t("settings_s3_generatefolderobject_generate"))
-        .setValue(s3.generateFolderObject ? "generate" : "notgenerate")
-        .onChange(async (val) => {
-          s3.generateFolderObject = val === "generate";
-          await plugin.saveSettings();
-        });
-    });
 };
 
 const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
@@ -580,20 +533,6 @@ const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
           await plugin.saveSettings();
         });
     });
-
-  // Obsidian 1.0 and later always bypass CORS, see loadSettings().
-  if (VALID_REQURL && !requireApiVersion(API_VER_ENSURE_REQURL_OK)) {
-    addEnableDisableDropdown(
-      ctx,
-      new Setting(parent)
-        .setName(t("settings_s3_bypasscorslocally"))
-        .setDesc(t("settings_s3_bypasscorslocally_desc")),
-      () => s3.bypassCorsLocally ?? false,
-      (val) => {
-        s3.bypassCorsLocally = val;
-      }
-    );
-  }
 
   new Setting(parent)
     .setName(t("settings_s3_reverse_proxy_no_sign_url"))
@@ -652,7 +591,7 @@ const renderSyncBehaviourGroup = (
     .setName(t("settings_protectmodifypercentage_customfield"))
     .setDesc(t("settings_protectmodifypercentage_customfield_desc"));
 
-  const current = plugin.settings.protectModifyPercentage ?? 50;
+  const current = plugin.settings.protectModifyPercentage ?? 10;
   const isPreset = current % 10 === 0;
   guardCustomSetting.settingEl.toggleClass(
     "settings-percentage-custom-hide",
@@ -683,8 +622,8 @@ const renderSyncBehaviourGroup = (
       let desc = `${i}`;
       if (i === 0) {
         desc = t("settings_protectmodifypercentage_000_desc");
-      } else if (i === 50) {
-        desc = t("settings_protectmodifypercentage_050_desc");
+      } else if (i === 10) {
+        desc = t("settings_protectmodifypercentage_010_desc");
       } else if (i === 100) {
         desc = t("settings_protectmodifypercentage_100_desc");
       }
@@ -779,28 +718,6 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
         });
     });
 
-  addEnableDisableDropdown(
-    ctx,
-    new Setting(parent)
-      .setName(t("settings_bookmarks"))
-      .setDesc(t("settings_bookmarks_desc", { configDir })),
-    () => plugin.settings.syncBookmarks ?? false,
-    (val) => {
-      plugin.settings.syncBookmarks = val;
-    }
-  );
-
-  addEnableDisableDropdown(
-    ctx,
-    new Setting(parent)
-      .setName(t("settings_syncunderscore"))
-      .setDesc(t("settings_syncunderscore_desc")),
-    () => plugin.settings.syncUnderscoreItems ?? false,
-    (val) => {
-      plugin.settings.syncUnderscoreItems = val;
-    }
-  );
-
   new Setting(parent)
     .setName(t("settings_skiplargefiles"))
     .setDesc(t("settings_skiplargefiles_desc"))
@@ -849,14 +766,6 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     () => plugin.settings.ignorePaths ?? [],
     (val) => {
       plugin.settings.ignorePaths = val;
-    }
-  );
-  addPathList(
-    t("settings_onlyallowpaths"),
-    t("settings_onlyallowpaths_desc"),
-    () => plugin.settings.onlyAllowPaths ?? [],
-    (val) => {
-      plugin.settings.onlyAllowPaths = val;
     }
   );
 };
@@ -950,67 +859,15 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     });
 
   new Setting(parent)
-    .setName(t("settings_delprevsync"))
-    .setDesc(t("settings_delprevsync_desc"))
+    .setName(t("settings_resethistory"))
+    .setDesc(t("settings_resethistory_desc"))
     .addButton((button) => {
-      button.setButtonText(t("settings_delprevsync_button"));
+      button.setButtonText(t("settings_resethistory_button"));
+      button.setWarning();
       button.onClick(async () => {
-        await clearAllPrevSyncRecordByVault(plugin.db, plugin.vaultRandomID);
-        new Notice(t("settings_delprevsync_notice"));
+        await plugin.resetSyncHistory();
       });
     });
-
-  new Setting(parent)
-    .setName(t("settings_profiler_results"))
-    .setDesc(t("settings_profiler_results_desc"))
-    .addButton((button) => {
-      button.setButtonText(t("settings_profiler_results_button_all"));
-      button.onClick(async () => {
-        await exportVaultProfilerResultsToFiles(
-          plugin.db,
-          app.vault,
-          plugin.vaultRandomID
-        );
-        new Notice(t("settings_profiler_results_notice"));
-      });
-    });
-
-  const profiler = () => {
-    if (plugin.settings.profiler === undefined) {
-      plugin.settings.profiler = { ...DEFAULT_PROFILER_CONFIG };
-    }
-    return plugin.settings.profiler;
-  };
-  addEnableDisableDropdown(
-    ctx,
-    new Setting(parent)
-      .setName(t("settings_profiler_enableprofiler"))
-      .setDesc(t("settings_profiler_enableprofiler_desc")),
-    () => plugin.settings.profiler?.enable ?? false,
-    (val) => {
-      profiler().enable = val;
-    }
-  );
-  addEnableDisableDropdown(
-    ctx,
-    new Setting(parent)
-      .setName(t("settings_profiler_enabledebugprint"))
-      .setDesc(t("settings_profiler_enabledebugprint_desc")),
-    () => plugin.settings.profiler?.enablePrinting ?? false,
-    (val) => {
-      profiler().enablePrinting = val;
-    }
-  );
-  addEnableDisableDropdown(
-    ctx,
-    new Setting(parent)
-      .setName(t("settings_profiler_recordsize"))
-      .setDesc(t("settings_profiler_recordsize_desc")),
-    () => plugin.settings.profiler?.recordSize ?? false,
-    (val) => {
-      profiler().recordSize = val;
-    }
-  );
 
   new Setting(parent)
     .setName(t("settings_outputbasepathvaultid"))

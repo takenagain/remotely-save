@@ -46,13 +46,10 @@ export const TRANSFERABLE_KEYS = [
   "concurrency",
   "skipSizeLargerThan",
   "ignorePaths",
-  "onlyAllowPaths",
   "syncConfigDir",
-  "syncBookmarks",
-  "syncUnderscoreItems",
 ] as const satisfies readonly (keyof RemotelySavePluginSettings)[];
 
-/** S3 settings copied to another device. `bypassCorsLocally` depends on the app version, so it stays. */
+/** S3 settings copied to another device. */
 export const TRANSFERABLE_S3_KEYS = [
   "s3Endpoint",
   "s3Region",
@@ -61,9 +58,6 @@ export const TRANSFERABLE_S3_KEYS = [
   "s3SecretAccessKey",
   "remotePrefix",
   "forcePathStyle",
-  "useAccurateMTime",
-  "partsConcurrency",
-  "generateFolderObject",
   "reverseProxyNoSignUrl",
 ] as const satisfies readonly (keyof S3Config)[];
 

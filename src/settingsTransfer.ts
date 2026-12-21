@@ -24,9 +24,6 @@ const CHANGED_SETTING_LABELS: Record<string, TransItemType> = {
   "s3.s3SecretAccessKey": "settings_s3_secretaccesskey",
   "s3.remotePrefix": "settings_remoteprefix",
   "s3.forcePathStyle": "settings_s3_urlstyle",
-  "s3.useAccurateMTime": "settings_s3_accuratemtime",
-  "s3.partsConcurrency": "settings_s3_headconcurrency",
-  "s3.generateFolderObject": "settings_s3_generatefolderobject",
   "s3.reverseProxyNoSignUrl": "settings_s3_reverse_proxy_no_sign_url",
   password: "settings_password",
   encryptionMethod: "settings_encryptionmethod",
@@ -41,10 +38,7 @@ const CHANGED_SETTING_LABELS: Record<string, TransItemType> = {
   concurrency: "settings_concurrency",
   skipSizeLargerThan: "settings_skiplargefiles",
   ignorePaths: "settings_ignorepaths",
-  onlyAllowPaths: "settings_onlyallowpaths",
   syncConfigDir: "settings_configdir",
-  syncBookmarks: "settings_bookmarks",
-  syncUnderscoreItems: "settings_syncunderscore",
 };
 
 const addSecretsWarning = (

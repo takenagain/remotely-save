@@ -1,32 +1,25 @@
-// biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
-import AggregateError from "aggregate-error";
-import cloneDeep from "lodash/cloneDeep";
 import throttle from "lodash/throttle";
 import { FileText, RefreshCcw, RotateCcw, createElement } from "lucide";
 import {
+  type App,
   Events,
   FileSystemAdapter,
+  Modal,
   Notice,
   Platform,
   Plugin,
+  Setting,
   TFolder,
   addIcon,
-  requireApiVersion,
   setIcon,
 } from "obsidian";
-import { DEFAULT_PRO_CONFIG } from "../pro/src/account"; // TEMP(pro-removal): replaced when the new engine lands
-import { syncer } from "../pro/src/sync"; // TEMP(pro-removal): replaced when the new engine lands
 import type {
   RemotelySavePluginSettings,
   SyncTriggerSourceType,
 } from "./baseTypes";
 import { COMMAND_URI } from "./baseTypes";
-import { API_VER_ENSURE_REQURL_OK } from "./baseTypesObs";
 import { messyConfigToNormal, normalConfigToMessy } from "./configPersist";
 import { exportVaultSyncPlansToFiles } from "./debugMode";
-import { FakeFsEncrypt } from "./fsEncrypt";
-import { getClient } from "./fsGetter";
-import { FakeFsLocal } from "./fsLocal";
 import { I18n } from "./i18n";
 import type { LangTypeAndAuto, TransItemType } from "./i18n";
 import { parseSettingsLink } from "./importExport";
@@ -36,17 +29,28 @@ import {
   clearExpiredSyncPlanRecords,
   getLastFailedSyncTimeByVault,
   getLastSuccessSyncTimeByVault,
+  insertSyncPlanRecordByVault,
   prepareDBs,
   upsertLastFailedSyncTimeByVault,
   upsertLastSuccessSyncTimeByVault,
   upsertPluginVersionByVault,
 } from "./localdb";
 import { changeMobileStatusBar } from "./misc";
-import { Profiler } from "./profiler";
 import { RemotelySaveSettingTab } from "./settings";
-import { normalizeSettings } from "./settingsModel";
+import { normalizeSettings, toEngineSettings } from "./settingsModel";
 import { ImportSettingsModal } from "./settingsTransfer";
-import { SyncAlgoV3Modal } from "./syncAlgoV3Notice";
+import { IdbHistoryStore } from "./sync/adapters/idbHistory";
+import { ObsidianLocalStore } from "./sync/adapters/obsidianLocal";
+import type { S3RemoteStore } from "./sync/adapters/s3Remote";
+import { createS3RemoteStore } from "./sync/adapters/s3RemoteFactory";
+import { webHasher } from "./sync/adapters/webHasher";
+import { runSync } from "./sync/engine";
+import type {
+  AbortReason,
+  GuardEvaluation,
+  SyncPhase,
+  SyncResult,
+} from "./sync/types";
 
 const iconNameSyncWait = `remotely-save-sync-wait`;
 const iconNameSyncRunning = `remotely-save-sync-running`;
@@ -114,286 +118,310 @@ export default class RemotelySavePlugin extends Plugin {
   syncEvent?: Events;
   appContainerObserver?: MutationObserver;
 
-  async syncRun(triggerSource: SyncTriggerSourceType = "manual") {
-    let profiler: Profiler | undefined = undefined;
-    if (this.settings.profiler?.enable ?? false) {
-      profiler = new Profiler(
-        undefined,
-        this.settings.profiler?.enablePrinting ?? false,
-        this.settings.profiler?.recordSize ?? false
-      );
+  /** Device-local sync history of the engine (DESIGN.md section 13). */
+  syncHistory = new IdbHistoryStore();
+  private syncVaultId?: string;
+
+  /**
+   * AMENDMENTS-1 A5: the history is keyed by a random id kept in this plugin's own folder,
+   * which is never synced (A12). Losing the file only means a first sync.
+   */
+  async getSyncVaultId(): Promise<string> {
+    if (this.syncVaultId !== undefined) {
+      return this.syncVaultId;
     }
-    const fsLocal = new FakeFsLocal(
-      this.app.vault,
-      this.settings.syncConfigDir ?? false,
-      this.settings.syncBookmarks ?? false,
-      this.app.vault.configDir,
-      this.manifest.id,
-      profiler,
-      this.settings.deleteToWhere ?? "system"
-    );
-    const fsRemote = getClient(
-      this.settings,
-      this.app.vault.getName(),
-      async () => await this.saveSettings()
-    );
-    const fsEncrypt = new FakeFsEncrypt(
-      fsRemote,
-      this.settings.password ?? "",
-      this.settings.encryptionMethod ?? "rclone-base64"
-    );
+    const adapter = this.app.vault.adapter;
+    const path = `${this.app.vault.configDir}/plugins/${this.manifest.id}/device-id`;
+    let id = "";
+    if (await adapter.exists(path)) {
+      id = (await adapter.read(path)).trim();
+    }
+    if (!/^[A-Za-z0-9-]{16,64}$/.test(id)) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      id = Array.from(bytes)
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      await adapter.write(path, `${id}\n`);
+    }
+    this.syncVaultId = id;
+    return id;
+  }
 
-    const t = (x: TransItemType, vars?: any) => {
-      return this.i18n.t(x, vars);
-    };
+  /** REQUIREMENTS.md S13: forget this vault's sync history; the next sync is a first sync. */
+  async resetSyncHistory(showNotice = true) {
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    if (this.isSyncing) {
+      new Notice(t("syncrun_resethistory_busy"));
+      return;
+    }
+    await this.syncHistory.reset(await this.getSyncVaultId());
+    if (showNotice) {
+      new Notice(t("settings_resethistory_notice"));
+    }
+  }
 
-    const profileID = this.getCurrProfileID();
-
-    const getProtectError = (
-      protectModifyPercentage: number,
-      realModifyDeleteCount: number,
-      allFilesCount: number
-    ) => {
-      const percent = ((100 * realModifyDeleteCount) / allFilesCount).toFixed(
-        1
-      );
-      const res = t("syncrun_abort_protectmodifypercentage", {
-        protectModifyPercentage,
-        realModifyDeleteCount,
-        allFilesCount,
-        percent,
-      });
-      return res;
-    };
-
-    const getNotice = (
-      s: SyncTriggerSourceType,
-      msg: string,
-      timeout?: number
-    ) => {
-      if (s === "manual" || s === "dry") {
+  async syncRun(
+    triggerSource: SyncTriggerSourceType = "manual",
+    opts: { allowGuardOverride?: boolean } = {}
+  ) {
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    const pluginName = this.manifest.name;
+    // Notices only for runs the user started (as before).
+    const notice = (msg: string, timeout?: number) => {
+      if (triggerSource === "manual" || triggerSource === "dry") {
         new Notice(msg, timeout);
       }
     };
 
-    const notifyFunc = async (s: SyncTriggerSourceType, step: number) => {
-      switch (step) {
-        case 0:
-          if (s === "dry") {
-            if (this.settings.currLogLevel === "info") {
-              getNotice(s, t("syncrun_shortstep0"));
-            } else {
-              getNotice(s, t("syncrun_step0"));
-            }
-          }
-
-          break;
-
-        case 1:
-          if (this.settings.currLogLevel === "info") {
-            getNotice(
-              s,
-              t("syncrun_shortstep1", {
-                serviceType: this.settings.serviceType,
-              })
-            );
-          } else {
-            getNotice(
-              s,
-              t("syncrun_step1", {
-                serviceType: this.settings.serviceType,
-              })
-            );
-          }
-          break;
-
-        case 2:
-          if (this.settings.currLogLevel === "info") {
-            // pass
-          } else {
-            getNotice(s, t("syncrun_step2"));
-          }
-          break;
-
-        case 3:
-          if (this.settings.currLogLevel === "info") {
-            // pass
-          } else {
-            getNotice(s, t("syncrun_step3"));
-          }
-          break;
-
-        case 4:
-          if (this.settings.currLogLevel === "info") {
-            // pass
-          } else {
-            getNotice(s, t("syncrun_step4"));
-          }
-          break;
-
-        case 5:
-          if (this.settings.currLogLevel === "info") {
-            // pass
-          } else {
-            getNotice(s, t("syncrun_step5"));
-          }
-          break;
-
-        case 6:
-          if (this.settings.currLogLevel === "info") {
-            // pass
-          } else {
-            getNotice(s, t("syncrun_step6"));
-          }
-          break;
-
-        case 7:
-          if (s === "dry") {
-            if (this.settings.currLogLevel === "info") {
-              getNotice(s, t("syncrun_shortstep2skip"));
-            } else {
-              getNotice(s, t("syncrun_step7skip"));
-            }
-          } else {
-            if (this.settings.currLogLevel === "info") {
-              // pass
-            } else {
-              getNotice(s, t("syncrun_step7"));
-            }
-          }
-          break;
-
-        case 8:
-          if (this.settings.currLogLevel === "info") {
-            getNotice(s, t("syncrun_shortstep2"));
-          } else {
-            getNotice(s, t("syncrun_step8"));
-          }
-          break;
-
-        default:
-          throw Error(`unknown step=${step} for showing notice`);
-      }
-    };
-
-    const errNotifyFunc = async (s: SyncTriggerSourceType, error: Error) => {
-      console.error(error);
-      if (error instanceof AggregateError) {
-        for (const e of error.errors) {
-          getNotice(s, e.message, 10 * 1000);
-        }
-      } else {
-        getNotice(s, error?.message ?? "error while sync", 10 * 1000);
-      }
-    };
-
-    const ribboonFunc = async (s: SyncTriggerSourceType, step: number) => {
-      if (step === 1) {
-        if (this.syncRibbon !== undefined) {
-          setIcon(this.syncRibbon, iconNameSyncRunning);
-          this.syncRibbon.setAttribute(
-            "aria-label",
-            t("syncrun_syncingribbon", {
-              pluginName: this.manifest.name,
-              triggerSource: s,
-            })
-          );
-        }
-      } else if (step === 8) {
-        // last step
-        if (this.syncRibbon !== undefined) {
-          setIcon(this.syncRibbon, iconNameSyncWait);
-          const originLabel = `${this.manifest.name}`;
-          this.syncRibbon.setAttribute("aria-label", originLabel);
-        }
-      }
-    };
-
-    const statusBarFunc = async (
-      s: SyncTriggerSourceType,
-      step: number,
-      everythingOk: boolean
-    ) => {
-      if (step === 1) {
-        // change status to "syncing..." on statusbar
-        this.updateLastSyncMsg(s, "syncing", -1, -1);
-      } else if (step === 8 && everythingOk) {
-        const ts = Date.now();
-        await upsertLastSuccessSyncTimeByVault(this.db, this.vaultRandomID, ts);
-        this.updateLastSyncMsg(s, "not_syncing", ts, null); // hack: 'not_syncing'
-      } else if (!everythingOk) {
-        const ts = Date.now();
-        await upsertLastFailedSyncTimeByVault(this.db, this.vaultRandomID, ts);
-        this.updateLastSyncMsg(s, "not_syncing", null, ts);
-      }
-    };
-
-    const markIsSyncingFunc = async (isSyncing: boolean) => {
-      this.isSyncing = isSyncing;
-    };
-
-    const callbackSyncProcess = async (
-      s: SyncTriggerSourceType,
-      realCounter: number,
-      realTotalCount: number,
-      pathName: string,
-      decision: string
-    ) => {
-      this.setCurrSyncMsg(
-        t,
-        s,
-        realCounter,
-        realTotalCount,
-        pathName,
-        decision,
-        triggerSource
-      );
-    };
-
     if (this.isSyncing) {
-      getNotice(
-        triggerSource,
+      notice(
         t("syncrun_alreadyrunning", {
-          pluginName: this.manifest.name,
+          pluginName,
           syncStatus: "running",
           newTriggerSource: triggerSource,
         })
       );
-
       if (this.currSyncMsg !== undefined && this.currSyncMsg !== "") {
-        getNotice(triggerSource, this.currSyncMsg);
+        notice(this.currSyncMsg);
       }
       return;
     }
+    this.isSyncing = true;
+    const verbose = this.settings.currLogLevel !== "info";
+    const configDir = this.app.vault.configDir;
 
-    const configSaver = async () => await this.saveSettings();
+    let remote: S3RemoteStore | undefined = undefined;
+    let result: SyncResult | undefined = undefined;
+    try {
+      remote = createS3RemoteStore(
+        this.settings.s3,
+        this.settings.password ?? "",
+        this.settings.encryptionMethod ?? "rclone-base64"
+      );
+      const local = new ObsidianLocalStore(this.app.vault, {
+        configDir,
+        pluginId: this.manifest.id,
+        syncConfigDir: this.settings.syncConfigDir ?? false,
+        deleteToWhere: this.settings.deleteToWhere ?? "system",
+      });
+      result = await runSync(
+        {
+          local,
+          remote,
+          history: this.syncHistory,
+          clock: { now: () => Date.now() },
+          hasher: webHasher,
+        },
+        toEngineSettings(this.settings),
+        {
+          vaultId: await this.getSyncVaultId(),
+          configDir,
+          pluginId: this.manifest.id,
+          trigger: triggerSource,
+        },
+        {
+          dryRun: triggerSource === "dry",
+          allowGuardOverride: opts.allowGuardOverride === true,
+          includePlanInResult: true,
+        },
+        {
+          onPhase: (phase) =>
+            this.showSyncPhase(triggerSource, phase, verbose, notice),
+          onProgress: (p) =>
+            this.setCurrSyncMsg(
+              t,
+              triggerSource,
+              p.done,
+              p.total,
+              p.key,
+              p.action,
+              triggerSource
+            ),
+          onWarning: (w) => {
+            console.warn(w);
+            notice(
+              t("syncrun_warning", { pluginName, message: w.message }),
+              10 * 1000
+            );
+          },
+        }
+      );
+    } catch (e) {
+      // runSync never throws; this is building the stores or the vault id.
+      console.error(e);
+      notice(
+        t("syncrun_failed", {
+          pluginName,
+          message: (e as Error)?.message ?? String(e),
+        }),
+        10 * 1000
+      );
+    } finally {
+      try {
+        await remote?.close();
+      } catch (e) {
+        // nothing to release
+      }
+      this.isSyncing = false;
+      this.currSyncMsg = "";
+      if (this.syncRibbon !== undefined) {
+        setIcon(this.syncRibbon, iconNameSyncWait);
+        this.syncRibbon.setAttribute("aria-label", pluginName);
+      }
+    }
 
-    await syncer(
-      fsLocal,
-      fsRemote,
-      fsEncrypt,
-      profiler,
-      this.db,
-      triggerSource,
-      profileID,
-      this.vaultRandomID,
-      this.app.vault.configDir,
-      this.settings,
-      this.manifest.version,
-      configSaver,
-      getProtectError,
-      markIsSyncingFunc,
-      notifyFunc,
-      errNotifyFunc,
-      ribboonFunc,
-      statusBarFunc,
-      callbackSyncProcess
-    );
-
-    fsEncrypt.closeResources();
-    (profiler as Profiler | undefined)?.clear();
-
+    await this.reportSyncResult(triggerSource, result, notice);
     this.syncEvent?.trigger("SYNC_DONE");
+  }
+
+  /** Ribbon, status bar and step notices per engine phase (DESIGN.md section 11). */
+  showSyncPhase(
+    s: SyncTriggerSourceType,
+    phase: SyncPhase,
+    verbose: boolean,
+    notice: (msg: string, timeout?: number) => void
+  ) {
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    const pluginName = this.manifest.name;
+    switch (phase) {
+      case "preflight":
+        if (this.syncRibbon !== undefined) {
+          setIcon(this.syncRibbon, iconNameSyncRunning);
+          this.syncRibbon.setAttribute(
+            "aria-label",
+            t("syncrun_syncingribbon", { pluginName, triggerSource: s })
+          );
+        }
+        this.updateLastSyncMsg(s, "syncing", -1, -1);
+        notice(
+          t(s === "dry" ? "syncrun_start_dry" : "syncrun_start", { pluginName })
+        );
+        break;
+      case "listing":
+      case "planning":
+      case "executing":
+        if (verbose) {
+          notice(t(`syncrun_phase_${phase}` as TransItemType));
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Status bar times, notices, the stored plan and the guard-override offer. */
+  async reportSyncResult(
+    s: SyncTriggerSourceType,
+    result: SyncResult | undefined,
+    notice: (msg: string, timeout?: number) => void
+  ) {
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    const pluginName = this.manifest.name;
+    if (result === undefined || result.status !== "dry_run") {
+      if (result?.status === "ok") {
+        const ts = Date.now();
+        await upsertLastSuccessSyncTimeByVault(this.db, this.vaultRandomID, ts);
+        this.updateLastSyncMsg(s, "not_syncing", ts, null);
+      } else if (result?.status !== "rejected_already_running") {
+        const ts = Date.now();
+        await upsertLastFailedSyncTimeByVault(this.db, this.vaultRandomID, ts);
+        this.updateLastSyncMsg(s, "not_syncing", null, ts);
+      }
+    } else {
+      this.updateLastSyncMsg(
+        undefined,
+        "not_syncing",
+        await getLastSuccessSyncTimeByVault(this.db, this.vaultRandomID),
+        await getLastFailedSyncTimeByVault(this.db, this.vaultRandomID)
+      );
+    }
+    if (result === undefined) {
+      return;
+    }
+
+    const { plan, ...summary } = result;
+    console.info(`${pluginName}: sync result`, summary);
+    for (const f of result.failures) {
+      console.error(`${pluginName}: ${f.action} ${f.key}: ${f.message}`);
+    }
+    if (plan !== undefined) {
+      try {
+        await insertSyncPlanRecordByVault(
+          this.db,
+          { result: summary, plan },
+          this.vaultRandomID,
+          "s3"
+        );
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    const c = result.countsByAction;
+    const counts = {
+      up: (c.upload_create ?? 0) + (c.upload_overwrite ?? 0),
+      down: (c.download_create ?? 0) + (c.download_overwrite ?? 0),
+      delRemote: c.delete_remote ?? 0,
+      delLocal: c.delete_local ?? 0,
+      conflicts: result.conflicts.length,
+    };
+    switch (result.status) {
+      case "ok":
+        notice(t("syncrun_done", { pluginName, ...counts }));
+        break;
+      case "dry_run":
+        notice(t("syncrun_done_dry", { pluginName, ...counts }), 10 * 1000);
+        break;
+      case "partial": {
+        const f = result.failures[0];
+        const r = result.runtimeSkips[0];
+        const first =
+          f !== undefined
+            ? `${f.key}: ${f.message}`
+            : r !== undefined
+              ? `${r.key}: ${r.reason}`
+              : this.abortText(result.abortReason, result.abortDetail);
+        notice(
+          t("syncrun_partial", {
+            pluginName,
+            failures: `${result.failures.length}`,
+            skipped: `${result.runtimeSkips.length}`,
+            first,
+          }),
+          10 * 1000
+        );
+        break;
+      }
+      case "aborted":
+        if (
+          result.abortReason === "guard_tripped" &&
+          s === "manual" &&
+          result.guard !== undefined
+        ) {
+          new GuardOverrideModal(this.app, this, result.guard).open();
+        } else {
+          notice(
+            t("syncrun_aborted", {
+              pluginName,
+              reason: this.abortText(result.abortReason, result.abortDetail),
+            }),
+            15 * 1000
+          );
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  abortText(reason: AbortReason | undefined, detail: string | undefined) {
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    if (reason === undefined) {
+      return detail ?? "";
+    }
+    return t(`syncrun_abort_${reason}` as TransItemType, {
+      detail: detail ?? "",
+    });
   }
 
   async onload() {
@@ -596,19 +624,21 @@ export default class RemotelySavePlugin extends Plugin {
     //   console.info("click", evt);
     // });
 
+    this.addCommand({
+      id: "reset-sync-history",
+      name: t("command_resethistory"),
+      callback: async () => {
+        await this.resetSyncHistory();
+      },
+    });
+
     this.enableCheckingFileStat();
 
-    if (!this.settings.agreeToUseSyncV3) {
-      const syncAlgoV3Modal = new SyncAlgoV3Modal(this.app, this);
-      syncAlgoV3Modal.open();
-    } else {
-      this.enableAutoSyncIfSet();
-      this.enableInitSyncIfSet();
-      this.toggleSyncOnSaveIfSet();
-    }
+    this.enableAutoSyncIfSet();
+    this.enableInitSyncIfSet();
+    this.toggleSyncOnSaveIfSet();
 
-    // compare versions and read new versions
-    const { oldVersion } = await upsertPluginVersionByVault(
+    await upsertPluginVersionByVault(
       this.db,
       this.vaultRandomID,
       this.manifest.version
@@ -630,12 +660,6 @@ export default class RemotelySavePlugin extends Plugin {
     this.settings = normalizeSettings(
       messyConfigToNormal(await this.loadData())
     );
-
-    if (requireApiVersion(API_VER_ENSURE_REQURL_OK)) {
-      this.settings.s3.bypassCorsLocally = true; // deprecated as of 20240113
-    }
-
-    this.settings.pro ??= cloneDeep(DEFAULT_PRO_CONFIG); // TEMP(pro-removal): replaced when the new engine lands
 
     await this.saveSettings();
   }
@@ -854,28 +878,17 @@ export default class RemotelySavePlugin extends Plugin {
               .setTitle(t("menu_check_file_stat"))
               .setIcon("file-cog")
               .onClick(async () => {
-                const filePath = file.path;
-                const fsLocal = new FakeFsLocal(
-                  this.app.vault,
-                  this.settings.syncConfigDir ?? false,
-                  this.settings.syncBookmarks ?? false,
-                  this.app.vault.configDir,
-                  this.manifest.id,
-                  undefined,
-                  this.settings.deleteToWhere ?? "system"
+                // The same source the sync engine reads (AMENDMENTS-1 A10).
+                const s = await this.app.vault.adapter.stat(file.path);
+                new Notice(
+                  JSON.stringify({ path: file.path, ...s }, null, 2),
+                  10000
                 );
-                const s = await fsLocal.stat(filePath);
-                new Notice(JSON.stringify(s, null, 2), 10000);
               });
           });
         })
       );
     });
-  }
-
-  async saveAgreeToUseNewSyncAlgorithm() {
-    this.settings.agreeToUseSyncV3 = true;
-    await this.saveSettings();
   }
 
   setCurrSyncMsg(
@@ -1046,5 +1059,47 @@ export default class RemotelySavePlugin extends Plugin {
       }, autoClearSyncPlanHistAfterMilliseconds);
       this.registerInterval(intervalID);
     });
+  }
+}
+
+/** REQUIREMENTS.md S4.4: a manual run that trips the guard may be run once more with an override. */
+class GuardOverrideModal extends Modal {
+  constructor(
+    app: App,
+    readonly plugin: RemotelySavePlugin,
+    readonly guard: GuardEvaluation
+  ) {
+    super(app);
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    const t = (x: TransItemType, vars?: any) => this.plugin.i18n.t(x, vars);
+    contentEl.createEl("h2", { text: t("modal_guard_title") });
+    contentEl.createEl("p", {
+      text: t("modal_guard_desc", {
+        m: `${this.guard.m}`,
+        d: `${this.guard.d}`,
+        percent: this.guard.percent.toFixed(1),
+        p: `${this.guard.p}`,
+      }),
+    });
+    new Setting(contentEl)
+      .addButton((button) => {
+        button.setButtonText(t("modal_guard_run"));
+        button.setWarning();
+        button.onClick(() => {
+          this.close();
+          this.plugin.syncRun("manual", { allowGuardOverride: true });
+        });
+      })
+      .addButton((button) => {
+        button.setButtonText(t("goback"));
+        button.onClick(() => this.close());
+      });
+  }
+
+  onClose() {
+    this.contentEl.empty();
   }
 }

@@ -119,6 +119,12 @@ makes absence checks and pre-upload checks meaningless.
 - Fault injection adds the torn write and save-after-write faults (A1).
 - Absence confirmation treats an iCloud placeholder sibling (`.<name>.icloud`) as present.
 
+## A16. Collisions do not count toward the mostly-missing abort
+In the A5 "mostly missing" abort, base keys skipped for a case or Unicode-normalisation collision
+(`case_conflict`) are excluded from both the numerator and the denominator, so a device with many
+accented names cannot trip it. The 20-record minimum applies to the remaining base keys. The
+empty-side abort (S3.3) is unchanged.
+
 ## Not adopted
 - [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not
   empty on its own, so a slow loss stays recoverable. Revisit if deletion to the system trash

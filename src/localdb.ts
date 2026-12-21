@@ -6,7 +6,7 @@ ep2(localforage);
 export type LocalForage = typeof localforage;
 import { nanoid } from "nanoid";
 
-import type { Entity, SUPPORTED_SERVICES_TYPE } from "./baseTypes";
+import type { Entity, ServiceType } from "./baseTypes";
 import { unixTimeToStr } from "./misc";
 
 const DB_VERSION_NUMBER_IN_HISTORY = [20211114, 20220108, 20220326, 20240220];
@@ -42,7 +42,7 @@ interface SyncMetaMappingRecord {
   localMtime: number;
   remoteMtime: number;
   remoteExtraKey: string;
-  remoteType: SUPPORTED_SERVICES_TYPE;
+  remoteType: ServiceType;
   keyType: "folder" | "file";
   vaultRandomID: string;
 }
@@ -365,7 +365,7 @@ export const insertSyncPlanRecordByVault = async (
   db: InternalDBs,
   syncPlan: unknown, // stored as JSON text, the shape belongs to the engine
   vaultRandomID: string,
-  remoteType: SUPPORTED_SERVICES_TYPE
+  remoteType: ServiceType
 ) => {
   const now = Date.now();
   const record = {
@@ -567,7 +567,7 @@ export const insertProfilerResultByVault = async (
   db: InternalDBs,
   profilerStr: string,
   vaultRandomID: string,
-  remoteType: SUPPORTED_SERVICES_TYPE
+  remoteType: ServiceType
 ) => {
   const now = Date.now();
   await db.profilerResultsTbl.setItem(`${vaultRandomID}\t${now}`, profilerStr);

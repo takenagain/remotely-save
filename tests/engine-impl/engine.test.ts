@@ -1,0 +1,566 @@
+import { strict as assert } from "assert";
+import { runSync } from "../../src/sync/engine";
+import type { SyncPhase, SyncProgress } from "../../src/sync/types";
+import {
+  FakeClock,
+  MemRemote,
+  ctx,
+  dec,
+  defaultSettings,
+  makeDevice,
+} from "./fakes";
+
+const sync = (
+  d: ReturnType<typeof makeDevice>,
+  mode: "bidirectional" | "pull" | "push" = "bidirectional",
+  extra: { dryRun?: boolean; includePlanInResult?: boolean } = {}
+) =>
+  runSync(d.ports, defaultSettings({ syncDirection: mode }), ctx(), {
+    dryRun: extra.dryRun ?? false,
+    includePlanInResult: extra.includePlanInResult,
+  });
+
+describe("Engine impl: runSync end to end", () => {
+  it("bidirectional: two devices converge, deletions propagate to the trash", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    const B = makeDevice(clock, remote);
+    A.local.put("a.md", "alpha");
+    A.local.put("dir/b.md", "beta");
+    A.local.put(".obsidian/app.json", "{}");
+
+    const r1 = await sync(A);
+    assert.equal(r1.status, "ok");
+    assert.equal(r1.firstSync, true);
+    assert.equal(r1.firstSyncCompleted, true);
+    assert.equal(remote.text("dir/b.md"), "beta");
+    // A3: an empty remote gets its marker.
+    assert.deepEqual(remote.marker, await remote.expectedMarker());
+
+    clock.advance(5000);
+    const r2 = await sync(B);
+    assert.equal(r2.status, "ok");
+    assert.equal(B.local.text("a.md"), "alpha");
+    assert.equal(
+      B.local.files.get("a.md")!.mtimeMs,
+      A.local.files.get("a.md")!.mtimeMs
+    );
+
+    // A edits a.md and deletes dir/b.md; B syncs and gets both.
+    clock.advance(5000);
+    A.local.put("a.md", "alpha 2");
+    A.local.files.delete("dir/b.md");
+    const r3 = await sync(A);
+    assert.equal(r3.status, "ok");
+    assert.equal(r3.countsByAction.upload_overwrite, 1);
+    assert.equal(r3.countsByAction.delete_remote, 1);
+    assert.equal(remote.objects.has("dir/b.md"), false);
+
+    const r4 = await sync(B);
+    assert.equal(r4.status, "ok");
+    assert.equal(B.local.text("a.md"), "alpha 2");
+    assert.equal(B.local.files.has("dir/b.md"), false);
+    assert.deepEqual(
+      B.local.trashed.map((t) => [t.key, dec(t.bytes)]),
+      [["dir/b.md", "beta"]]
+    );
+    assert.equal(B.local.calls.removeFolderIfEmpty, 1);
+
+    // Idempotence: nothing left to do on either device.
+    for (const d of [A, B]) {
+      const r = await sync(d, "bidirectional", { includePlanInResult: true });
+      assert.ok(r.plan!.items.every((x) => x.action === "noop"));
+    }
+  });
+
+  it("upgrade of an in-sync device is a no-op, and a second run issues no HEAD", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock).withMarker();
+    const A = makeDevice(clock, remote);
+    for (let i = 0; i < 20; i++) {
+      const t = clock.now() - 1_000_000 + i * 1234;
+      A.local.put(`n${i}.md`, `note ${i}`, t);
+      remote.put(`n${i}.md`, `note ${i}`, t);
+    }
+    // one key only equal by bytes (mtimes differ; A13: byte compare up to 1 MiB)
+    A.local.put("x.md", "same", clock.now() - 777_777);
+    remote.put("x.md", "same", clock.now() - 1);
+    const r = await sync(A);
+    assert.ok(r.conflicts.length === 0);
+    assert.equal(r.status, "ok");
+    assert.equal(r.firstSyncCompleted, true);
+    assert.equal(r.countsByAction.adopt, 21);
+    assert.equal(A.local.mutations() + remote.mutations(), 0);
+    assert.equal(A.history.base().size, 21);
+
+    const heads = remote.calls.head ?? 0;
+    const r2 = await sync(A);
+    assert.equal(r2.status, "ok");
+    assert.equal(r2.firstSync, false);
+    assert.equal(remote.calls.head ?? 0, heads);
+  });
+
+  it("pull: a fresh device bootstraps, differing defaults go to the trash", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock).withMarker();
+    remote.put(".obsidian/app.json", '{"remote":true}', clock.now() - 10_000);
+    remote.put("Notes/a.md", "a", clock.now() - 10_000);
+    const B = makeDevice(clock, remote);
+    B.local.put(".obsidian/app.json", "{}");
+    B.local.put("local-only.md", "mine");
+    const r = await sync(B, "pull");
+    assert.equal(r.status, "ok");
+    assert.equal(remote.mutations(), 0);
+    assert.equal(B.local.text(".obsidian/app.json"), '{"remote":true}');
+    assert.equal(B.local.text("Notes/a.md"), "a");
+    assert.deepEqual(
+      B.local.trashed.map((t) => [t.key, dec(t.bytes)]),
+      [[".obsidian/app.json", "{}"]]
+    );
+    assert.equal(B.local.text("local-only.md"), "mine");
+    assert.equal(r.countsBySkipReason.local_only_in_pull, 1);
+    assert.equal(r.firstSyncCompleted, true);
+  });
+
+  it("push: never touches local files and never overwrites an unsynced remote file", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock).withMarker();
+    remote.put(".obsidian/app.json", '{"remote":true}');
+    remote.put("remote-only.md", "r");
+    const B = makeDevice(clock, remote);
+    B.local.put(".obsidian/app.json", "{}");
+    B.local.put("mine.md", "m");
+    const r = await sync(B, "push");
+    assert.equal(r.status, "ok");
+    assert.equal(B.local.mutations(), 0);
+    assert.equal(remote.text(".obsidian/app.json"), '{"remote":true}');
+    assert.equal(remote.text("mine.md"), "m");
+    assert.equal(remote.calls.delete ?? 0, 0);
+    assert.equal(r.countsBySkipReason.conflict_never_synced, 1);
+    assert.equal(r.countsBySkipReason.remote_only_in_push, 1);
+    assert.equal(r.firstSyncCompleted, true);
+
+    // A8: first-sync is per key. The never-synced key is still row N4: the remote wins.
+    const r2 = await sync(B);
+    assert.equal(r2.firstSync, false);
+    assert.equal(B.local.text(".obsidian/app.json"), '{"remote":true}');
+    assert.equal(B.local.trashed[0].key, ".obsidian/app.json");
+    assert.equal(r2.conflicts[0].rule, "first_sync_remote");
+  });
+
+  it("an identity change puts the device in first-sync mode: no deletions", async () => {
+    const clock = new FakeClock();
+    const remote1 = new MemRemote(clock);
+    const A = makeDevice(clock, remote1);
+    A.local.put("a.md", "a");
+    A.local.put("b.md", "b");
+    assert.equal((await sync(A)).status, "ok");
+    assert.equal(A.history.base().size, 2);
+
+    // Switch to an empty prefix: same history store, other identity.
+    const remote2 = new MemRemote(clock, {
+      ...remote1.identity,
+      prefix: "vault2/",
+    });
+    A.ports.remote = remote2;
+    const r = await sync(A);
+    assert.equal(r.firstSync, true);
+    assert.equal(r.status, "ok");
+    assert.equal(A.local.calls.trash ?? 0, 0);
+    assert.equal(remote2.text("a.md"), "a");
+    assert.equal(A.history.metas.get("v1")!.identity.prefix, "vault2/");
+
+    // And back: first-sync again, everything adopted.
+    A.ports.remote = remote1;
+    const r2 = await sync(A);
+    assert.equal(r2.firstSync, true);
+    assert.equal(r2.countsByAction.adopt, 2);
+    assert.equal(remote1.mutations(), 2);
+  });
+
+  it("a dry run plans like a real run and changes nothing", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    A.local.put("b.md", "b");
+    await sync(A);
+    A.local.put("a.md", "a2", clock.now() + 1000);
+    A.local.files.delete("b.md");
+    remote.put("c.md", "c");
+    const before = A.history.snapshot();
+    const calls = A.local.mutations() + remote.mutations();
+    const dry = await sync(A, "bidirectional", { dryRun: true });
+    assert.equal(dry.status, "dry_run");
+    assert.equal(A.history.snapshot(), before);
+    assert.equal(A.local.mutations() + remote.mutations(), calls);
+    JSON.parse(JSON.stringify(dry.plan));
+    const real = await sync(A, "bidirectional", { includePlanInResult: true });
+    assert.deepEqual(real.plan, dry.plan);
+    assert.equal(real.status, "ok");
+  });
+
+  it("the guard aborts; a manual override runs; an automatic override is refused", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    // 40 files, 12 deleted: 70 % of the base survives, so A5 does not abort.
+    for (let i = 0; i < 40; i++) {
+      A.local.put(`n${i}.md`, `n${i}`);
+    }
+    await sync(A);
+    for (let i = 0; i < 12; i++) {
+      A.local.files.delete(`n${i}.md`);
+    }
+    const settings = defaultSettings({ protectModifyPercentage: 10 });
+    const auto = await runSync(A.ports, settings, ctx({ trigger: "auto" }), {
+      dryRun: false,
+      allowGuardOverride: true,
+    });
+    assert.equal(auto.status, "aborted");
+    assert.equal(auto.abortReason, "guard_tripped");
+    assert.deepEqual([auto.guard!.m, auto.guard!.d], [12, 40]);
+    assert.equal(remote.calls.delete ?? 0, 0);
+    assert.ok(auto.warnings.some((w) => w.code === "guard_override_ignored"));
+    const manual = await runSync(A.ports, settings, ctx(), {
+      dryRun: false,
+      allowGuardOverride: true,
+    });
+    assert.equal(manual.status, "ok");
+    assert.equal(remote.objects.size, 28);
+
+    // A5: losing most files locally aborts even with the override.
+    for (let i = 12; i < 30; i++) {
+      A.local.files.delete(`n${i}.md`);
+    }
+    const lost = await runSync(A.ports, settings, ctx(), {
+      dryRun: false,
+      allowGuardOverride: true,
+    });
+    assert.equal(lost.abortReason, "local_mostly_missing_with_history");
+    assert.equal(remote.objects.size, 28);
+  });
+
+  it("a failed upload blocks deletions; the next run converges", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("old.md", "o");
+    await sync(A);
+    A.local.files.delete("old.md");
+    A.local.put("new.md", "n");
+    remote.failOps.add("write:new.md");
+    const r = await sync(A);
+    assert.equal(r.status, "partial");
+    assert.equal(r.failures[0].key, "new.md");
+    assert.equal(remote.objects.has("old.md"), true);
+    remote.failOps.clear();
+    const r2 = await sync(A);
+    assert.equal(r2.status, "ok");
+    assert.equal(remote.objects.has("old.md"), false);
+    assert.equal(remote.text("new.md"), "n");
+  });
+
+  it("a local edit during a download is preserved and uploaded next run", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "v1");
+    await sync(A);
+    remote.put("a.md", "remote v2");
+    // the user edits a.md after the listing, before the executor checks it
+    const realRead = remote.read.bind(remote);
+    remote.read = async (key, opts) => {
+      const res = await realRead(key, opts);
+      A.local.put("a.md", "user edit, longer", clock.now() + 99);
+      return res;
+    };
+    const r = await sync(A);
+    assert.equal(r.runtimeSkips[0].reason, "local_changed_during_sync");
+    assert.equal(A.local.text("a.md"), "user edit, longer");
+    remote.read = realRead;
+    // next run: both changed since base, local newer: local wins
+    const r2 = await sync(A);
+    assert.equal(r2.status, "ok");
+    assert.equal(remote.text("a.md"), "user edit, longer");
+    // A2: the remote version this device never synced is kept in the local trash.
+    assert.equal(A.local.trashedCopies.length, 1);
+    assert.match(A.local.trashedCopies[0].name, /^a\.remote-\d{8}T\d{6}Z\.md$/);
+    assert.equal(dec(A.local.trashedCopies[0].bytes), "remote v2");
+  });
+
+  it("A1: a target that changes just before the rename is kept", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "v1");
+    await sync(A);
+    remote.put("a.md", "remote v2");
+    A.local.onBeforeRename = (key) => {
+      A.local.put(key, "saved at the last moment", clock.now() + 50);
+    };
+    const r = await sync(A);
+    assert.equal(r.runtimeSkips[0].reason, "local_changed_during_sync");
+    assert.equal(A.local.text("a.md"), "saved at the last moment");
+    assert.equal(A.history.base().get("a.md")!.local.size, 2);
+  });
+
+  it("listing errors abort before any change; concurrent runs are rejected", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    remote.failList = true;
+    const r = await sync(A);
+    assert.equal(r.status, "aborted");
+    assert.equal(r.abortReason, "listing_failed");
+    assert.equal(A.history.calls.saveMeta ?? 0, 0);
+    remote.failList = false;
+
+    const [x, y] = await Promise.all([sync(A), sync(A)]);
+    assert.deepEqual([x.status, y.status].sort(), [
+      "ok",
+      "rejected_already_running",
+    ]);
+  });
+
+  it("reports phases and progress; no versioning warning (A2)", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    remote.versioning = "unknown";
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    A.local.put("b.md", "b");
+    const phases: SyncPhase[] = [];
+    const progress: SyncProgress[] = [];
+    const r = await runSync(
+      A.ports,
+      defaultSettings(),
+      ctx(),
+      { dryRun: false },
+      {
+        onPhase: (p) => phases.push(p),
+        onProgress: (p) => progress.push(p),
+      }
+    );
+    assert.deepEqual(phases, [
+      "preflight",
+      "listing",
+      "planning",
+      "probing",
+      "executing",
+      "finalizing",
+      "done",
+    ]);
+    assert.deepEqual(
+      progress.map((p) => [p.done, p.total]),
+      [
+        [1, 2],
+        [2, 2],
+      ]
+    );
+    assert.equal(r.warnings.length, 0);
+  });
+
+  it("an invalid ignorePaths regex aborts before any port call", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    const r = await runSync(
+      A.ports,
+      defaultSettings({ ignorePaths: ["(unclosed"] }),
+      ctx(),
+      { dryRun: false }
+    );
+    assert.equal(r.abortReason, "config_invalid");
+    assert.equal(
+      Object.keys(remote.calls).length + Object.keys(A.local.calls).length,
+      0
+    );
+    assert.equal(Object.keys(A.history.calls).length, 0);
+  });
+
+  it("A3: a marker that does not match the configuration aborts before listing", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    remote.put("a.md", "a");
+    remote.marker = {
+      format: 1,
+      encryption: "none",
+      check: "made by another password",
+    };
+    const A = makeDevice(clock, remote);
+    const r = await sync(A);
+    assert.equal(r.status, "aborted");
+    assert.equal(r.abortReason, "config_invalid");
+    assert.equal(remote.calls.list ?? 0, 0);
+    assert.equal(A.local.calls.list ?? 0, 0);
+  });
+
+  it("A3: an unencrypted remote with files and no marker is refused", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    remote.put("a.md", "a");
+    const r = await sync(makeDevice(clock, remote));
+    assert.equal(r.abortReason, "config_invalid");
+    assert.equal(remote.marker, null);
+  });
+
+  it("A3: a legacy rclone remote syncs, and gets its marker after a clean run", async () => {
+    const clock = new FakeClock();
+    const encrypted = (c: FakeClock) =>
+      new MemRemote(c, {
+        kind: "s3",
+        endpoint: "https://s3.example.invalid",
+        bucket: "bucket",
+        prefix: "vault/",
+        encryption: "rclone-base64",
+      });
+    const remote = encrypted(clock);
+    remote.put("a.md", "a");
+    remote.put("b.md", "b");
+    const A = makeDevice(clock, remote);
+    A.local.put("c.md", "c");
+    remote.failOps.add("write:c.md");
+    const r1 = await sync(A);
+    assert.equal(r1.status, "partial");
+    assert.equal(remote.marker, null, "no marker after a run with failures");
+    remote.failOps.clear();
+    const r2 = await sync(A);
+    assert.equal(r2.status, "ok");
+    assert.deepEqual(remote.marker, await remote.expectedMarker());
+
+    // A name that decrypts to an unsafe path means a wrong key: refused.
+    const bad = encrypted(clock);
+    bad.put("x\u0001.md", "garbage");
+    const r3 = await sync(makeDevice(clock, bad));
+    assert.equal(r3.abortReason, "config_invalid");
+  });
+
+  it("A3: a dry run on an empty remote writes no marker", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    const r = await sync(A, "bidirectional", { dryRun: true });
+    assert.equal(r.status, "dry_run");
+    assert.equal(remote.marker, null);
+    assert.equal(remote.calls.writeMarker ?? 0, 0);
+  });
+
+  it("A14: openssl-base64 aborts with config_invalid", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock, {
+      kind: "s3",
+      endpoint: "https://s3.example.invalid",
+      bucket: "bucket",
+      prefix: "vault/",
+      encryption: "openssl-base64",
+    });
+    const r = await sync(makeDevice(clock, remote));
+    assert.equal(r.abortReason, "config_invalid");
+    assert.equal(remote.calls.list ?? 0, 0);
+  });
+
+  it("A4: base records of another identity are never used", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    await sync(A);
+    // A stale record (left by a crash mid-reset) must not turn a missing file into a deletion.
+    A.history.base().get("a.md")!.identityHash = "another identity";
+    A.local.files.delete("a.md");
+    const r = await sync(A);
+    assert.equal(r.status, "ok");
+    assert.equal(remote.text("a.md"), "a");
+    assert.equal(A.local.text("a.md"), "a");
+    assert.equal(r.countsByAction.download_create, 1);
+  });
+
+  it("A7: keys proven equal are adopted even when the run then aborts", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock).withMarker();
+    remote.put("same.md", "same", clock.now() - 1);
+    remote.put("differs.md", "remote");
+    const A = makeDevice(clock, remote);
+    A.local.put("same.md", "same", clock.now() - 999_999);
+    A.local.put("differs.md", "local");
+    const r = await runSync(
+      A.ports,
+      defaultSettings({ protectModifyPercentage: 0 }),
+      ctx(),
+      {
+        dryRun: false,
+      }
+    );
+    assert.equal(r.abortReason, "guard_tripped");
+    assert.deepEqual([...A.history.base().keys()], ["same.md"]);
+    assert.equal(A.history.base().get("same.md")!.via, "adopt");
+    assert.equal(A.local.mutations() + remote.mutations(), 0);
+  });
+
+  it("A9: no ETag from the PUT means no base; the next run adopts by probing", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    remote.noEtagOnWrite = true;
+    const r = await sync(A);
+    assert.equal(r.status, "ok");
+    assert.equal(A.history.base().has("a.md"), false);
+    remote.noEtagOnWrite = false;
+    const r2 = await sync(A);
+    assert.equal(r2.countsByAction.adopt, 1);
+    assert.equal(remote.calls.write, 1);
+  });
+
+  it("A8: a key that fails five runs in a row is reported", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("ok.md", "fine");
+    A.local.put("stuck.md", "s");
+    remote.failOps.add("write:stuck.md");
+    for (let run = 1; run <= 5; run++) {
+      const r = await sync(A);
+      assert.equal(r.status, "partial");
+      const warned = r.warnings.some(
+        (w) => w.code === "key_skipped_repeatedly"
+      );
+      assert.equal(warned, run === 5, `run ${run}`);
+    }
+    assert.equal(remote.text("ok.md"), "fine");
+    remote.failOps.clear();
+    const r = await sync(A);
+    assert.equal(r.status, "ok");
+    assert.deepEqual(A.history.metas.get("v1")!.skipStreaks, {});
+  });
+
+  it("A11: a run without progress for 5 minutes is stopped and the lock released", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    const realList = remote.list.bind(remote);
+    remote.list = () => {
+      clock.advance(300_001);
+      return new Promise(() => {}); // hangs forever
+    };
+    const realSetInterval = globalThis.setInterval;
+    // Run the watchdog check every millisecond instead of every 10 seconds.
+    (globalThis as any).setInterval = (fn: () => void) =>
+      realSetInterval(fn, 1);
+    try {
+      const r = await sync(A);
+      assert.equal(r.status, "aborted");
+      assert.equal(r.abortReason, "stalled");
+    } finally {
+      globalThis.setInterval = realSetInterval;
+    }
+    remote.list = realList;
+    const r2 = await sync(A);
+    assert.equal(r2.status, "ok");
+  });
+});

@@ -223,7 +223,7 @@ const getS3Client = (s3Config: S3Config) => {
   }
 
   let s3Client: S3Client;
-  if (VALID_REQURL && s3Config.bypassCorsLocally) {
+  if (VALID_REQURL) {
     s3Client = new S3Client({
       region: s3Config.s3Region,
       endpoint: endpoint,

@@ -7,7 +7,11 @@ import {
   parseSettingsLink,
   parseSettingsLinkText,
 } from "../src/importExport";
-import { DEFAULT_SETTINGS, normalizeSettings } from "../src/settingsModel";
+import {
+  DEFAULT_SETTINGS,
+  normalizeSettings,
+  toEngineSettings,
+} from "../src/settingsModel";
 
 /**
  * A settings object as an older version (with several remote services and
@@ -39,6 +43,12 @@ const makeLegacySettings = () => ({
   googledrive: { refreshToken: "fake-google-token" },
   box: { refreshToken: "fake-box-token" },
   pro: { refreshToken: "", enabledProFeatures: [], email: "" },
+  syncBookmarks: true,
+  syncUnderscoreItems: true,
+  onlyAllowPaths: ["^Notes/"],
+  agreeToUseSyncV3: true,
+  profiler: { enable: true },
+  howToCleanEmptyFolder: "skip",
   password: "fake-encryption-password",
   serviceType: "webdav",
   conflictAction: "smart_conflict",
@@ -70,7 +80,7 @@ describe("Settings model: normalizeSettings", () => {
 
     assert.equal(res.serviceType, "s3");
     assert.equal(res.conflictAction, "keep_newer");
-    assert.equal(res.syncDirection, "bidirectional");
+    assert.equal(res.syncDirection, "push");
     assert.equal(res.protectModifyPercentage, 100);
     assert.equal(res.concurrency, 5);
     assert.deepEqual(res.ignorePaths, ["^private/"]);
@@ -79,11 +89,72 @@ describe("Settings model: normalizeSettings", () => {
 
     assert.equal(res.s3.s3Endpoint, "s3.example.invalid");
     assert.equal(res.s3.s3SecretAccessKey, "fake-secret-access-key");
-    assert.equal(res.s3.partsConcurrency, 7);
     assert.equal(res.s3.forcePathStyle, true);
     assert.equal(res.s3.remotePrefix, "fake/");
-    assert.equal(res.s3.generateFolderObject, false);
     assert.equal(res.s3.someFutureS3Option, "kept");
+    // dropped S3 keys are tolerated, kept as they were, and get no default
+    assert.equal(res.s3.partsConcurrency, 7);
+    assert.equal(res.s3.useAccurateMTime, true);
+    assert.equal("generateFolderObject" in res.s3, false);
+  });
+
+  it("keeps dropped keys as they are and gives them no default (DESIGN.md 14.3)", () => {
+    const res = normalizeSettings(makeLegacySettings()) as any;
+    assert.equal(res.syncBookmarks, true);
+    assert.deepEqual(res.onlyAllowPaths, ["^Notes/"]);
+    assert.deepEqual(res.profiler, { enable: true });
+    const fresh = normalizeSettings({}) as any;
+    for (const k of [
+      "syncBookmarks",
+      "syncUnderscoreItems",
+      "onlyAllowPaths",
+      "agreeToUseSyncV3",
+      "profiler",
+      "howToCleanEmptyFolder",
+      "pro",
+    ]) {
+      assert.equal(k in fresh, false, k);
+    }
+  });
+
+  it("applies the new defaults and clamps (DESIGN.md 14.1)", () => {
+    const d = normalizeSettings({});
+    assert.equal(d.protectModifyPercentage, 10);
+    assert.equal(d.concurrency, 5);
+    assert.equal(d.syncConfigDir, false);
+    assert.equal(normalizeSettings({ concurrency: 99 }).concurrency, 20);
+    assert.equal(normalizeSettings({ concurrency: 0 }).concurrency, 1);
+    assert.equal(normalizeSettings({ concurrency: "x" }).concurrency, 5);
+    assert.equal(
+      normalizeSettings({ protectModifyPercentage: -5 })
+        .protectModifyPercentage,
+      0
+    );
+    assert.equal(
+      normalizeSettings({ protectModifyPercentage: "x" })
+        .protectModifyPercentage,
+      10
+    );
+  });
+
+  it("gives the engine its eight settings", () => {
+    const e = toEngineSettings(
+      normalizeSettings({
+        syncDirection: "incremental_pull_only",
+        ignorePaths: ["^a/", "  "],
+        skipSizeLargerThan: 0,
+      })
+    );
+    assert.deepEqual(e, {
+      syncDirection: "pull",
+      syncConfigDir: false,
+      conflictAction: "keep_newer",
+      concurrency: 5,
+      protectModifyPercentage: 10,
+      ignorePaths: ["^a/"],
+      skipSizeLargerThan: -1,
+      deleteToWhere: "system",
+    });
   });
 
   it("keeps unknown and removed-service keys untouched", () => {
@@ -104,13 +175,15 @@ describe("Settings model: normalizeSettings", () => {
     assert.deepEqual(raw, copy);
   });
 
-  it("maps every sync direction to one of the three modes", () => {
+  it("maps every sync direction to one of the three modes (M8)", () => {
     const cases: [unknown, string][] = [
       ["bidirectional", "bidirectional"],
-      ["incremental_pull_only", "incremental_pull_only"],
-      ["incremental_push_only", "incremental_push_only"],
-      ["incremental_pull_and_delete_only", "bidirectional"],
-      ["incremental_push_and_delete_only", "bidirectional"],
+      ["pull", "pull"],
+      ["push", "push"],
+      ["incremental_pull_only", "pull"],
+      ["incremental_push_only", "push"],
+      ["incremental_pull_and_delete_only", "pull"],
+      ["incremental_push_and_delete_only", "push"],
       ["something_else", "bidirectional"],
       [undefined, "bidirectional"],
       [1, "bidirectional"],
@@ -151,7 +224,6 @@ describe("Settings model: settings links", () => {
         s3SecretAccessKey: "fake/secret+key=with%odd&chars",
         s3BucketName: "fake-bucket",
         remotePrefix: "vault/",
-        useAccurateMTime: true,
       },
       password: "fake pass wörd + % & = ?",
       encryptionMethod: "rclone-base64",
@@ -173,14 +245,11 @@ describe("Settings model: settings links", () => {
     assert.equal(parsed.result.fromVault, "Source Vault / ü");
 
     const target = normalizeSettings({
-      syncDirection: "incremental_pull_only",
+      syncDirection: "pull",
       currLogLevel: "info",
     });
     const res = applySettingsLink(target, parsed.result);
-    assert.deepEqual(res.s3, {
-      ...from.s3,
-      bypassCorsLocally: target.s3.bypassCorsLocally,
-    });
+    assert.deepEqual(res.s3, from.s3);
     assert.equal(res.password, from.password);
     assert.equal(res.protectModifyPercentage, 10);
     assert.deepEqual(res.ignorePaths, from.ignorePaths);

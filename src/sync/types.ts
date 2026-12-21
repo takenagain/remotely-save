@@ -110,10 +110,18 @@ export interface EngineConstants {
   PROBE_CONCURRENCY: 16;
   /** Circuit breaker: stop starting new operations after this many consecutive failures. */
   MAX_CONSECUTIVE_FAILURES: 10;
-  /** Abort the run when more probes than this fail. */
-  MAX_PROBE_FAILURES: 10;
+  /** Abort the run when more probes than this fail (AMENDMENTS-1 A7). */
+  MAX_PROBE_FAILURES: 50;
   /** Prefix of the identity hash input. */
   IDENTITY_HASH_DOMAIN: "remotely-save-engine/identity/v1";
+  /** A5: the "mostly missing" sanity abort applies from this many base records. */
+  MOSTLY_MISSING_MIN_BASE: 20;
+  /** A13: files up to this size are byte-compared when the quick check fails. 1 MiB. */
+  BYTE_COMPARE_MAX: 1048576;
+  /** A11: a run that makes no progress for this long is stopped. 5 minutes. */
+  WATCHDOG_STALL_MS: 300000;
+  /** A8: warn when a key has been skipped this many runs in a row. */
+  REPEATED_SKIP_WARN_RUNS: 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +171,22 @@ export interface RemoteIdentity {
   /** "" or "a/b/" (no leading "/", exactly one trailing "/"). */
   prefix: string;
   encryption: EncryptionMode;
+  /**
+   * AMENDMENTS-1 A3: the configured cipher's encryption of the fixed name "remotely-save-check",
+   * as stored in the encryption marker. Set by the engine after reading the marker (describe()
+   * leaves it out). Part of the identity hash when present.
+   */
+  check?: string;
+}
+
+/**
+ * AMENDMENTS-1 A3: unencrypted JSON object stored next to the remote prefix (for prefix "vault/"
+ * the key "vault.remotely-save.json"; for an empty prefix ".remotely-save.json").
+ */
+export interface EncryptionMarker {
+  format: 1;
+  encryption: EncryptionMode;
+  check: string;
 }
 
 export interface HistoryMeta {
@@ -172,15 +196,19 @@ export interface HistoryMeta {
   identityHash: string;
   identity: RemoteIdentity;
   createdAtMs: number;
-  /** Absent means the vault is still in first-sync mode for this identity (S2.5). */
+  /** Time of the first "ok" run for this identity. Informational since AMENDMENTS-1 A8. */
   firstSyncCompletedAtMs?: number;
   lastRunAtMs?: number;
   lastRunStatus?: SyncRunStatus;
+  /** AMENDMENTS-1 A8: consecutive runs in which each key was skipped or failed. */
+  skipStreaks?: Record<string, number>;
 }
 
 /** What this device last knew to be identical on both sides for one key. */
 export interface BaseRecord {
   key: string;
+  /** AMENDMENTS-1 A4: identity hash the record was written under. Only matching records load. */
+  identityHash: string;
   local: {
     size: number;
     mtimeMs: number;
@@ -299,15 +327,27 @@ export interface RemoteStore {
   list(signal?: AbortSignal): Promise<RemoteListing>;
   /** null when the object does not exist. */
   head(key: string): Promise<RemoteObjectMeta | null>;
-  /** Throws a SyncPortError with kind "precondition" if the token does not match. */
+  /**
+   * Throws a SyncPortError with kind "precondition" if the token does not match.
+   * Tokens are normalised ETags (AMENDMENTS-1 A9).
+   */
   read(key: string, opts?: { expectToken?: string }): Promise<RemoteReadResult>;
-  /** Single PutObject. Returns the meta of the stored object (token from the response). */
+  /**
+   * Single PutObject. Returns the meta of the stored object, token from the PUT response.
+   * AMENDMENTS-1 A9: token "" when the response carried no ETag (the engine then writes no base).
+   */
   write(
     key: string,
     bytes: ArrayBuffer,
     opts: { mtimeMs: number; ctimeMs: number; expect: RemoteWriteExpectation }
   ): Promise<RemoteObjectMeta>;
   delete(key: string): Promise<void>;
+  /** AMENDMENTS-1 A3: the stored encryption marker, or null when there is none. */
+  readMarker(): Promise<EncryptionMarker | null>;
+  /** AMENDMENTS-1 A3: the marker matching this store's configured encryption. No remote I/O. */
+  expectedMarker(): Promise<EncryptionMarker>;
+  /** AMENDMENTS-1 A3: writes expectedMarker() next to the prefix. */
+  writeMarker(): Promise<void>;
   /** Release resources (for example cipher workers). */
   close(): Promise<void>;
 }
@@ -319,14 +359,33 @@ export interface LocalStore {
   /** null when nothing exists at the path. Must agree with list() for unchanged files. */
   stat(key: string): Promise<LocalStatResult | null>;
   read(key: string): Promise<ArrayBuffer>;
-  /** Creates parent folders. Returns the stat after writing. */
+  /**
+   * Creates parent folders. Returns the stat after writing.
+   * AMENDMENTS-1 A1: never writes the target in place. The bytes go to a hidden temp file in the
+   * same folder first. When `expect` is given (null = must be absent), the target is re-statted
+   * and a mismatch throws a SyncPortError of kind "precondition" (temp file removed). An existing
+   * target is moved to the trash when `trashExisting` is true, otherwise deleted. Then the temp
+   * file is renamed into place and the mtime set where the platform allows.
+   */
   write(
     key: string,
     bytes: ArrayBuffer,
-    opts: { mtimeMs: number; ctimeMs?: number }
+    opts: {
+      mtimeMs: number;
+      ctimeMs?: number;
+      expect?: LocalFile | null;
+      trashExisting?: boolean;
+    }
   ): Promise<LocalFile>;
   /** Move to the trash selected by deleteToWhere ("system" falls back to vault .trash). */
   trash(key: string): Promise<void>;
+  /**
+   * AMENDMENTS-1 A2: store bytes as a file called `fileName` (a bare name, no folder) in the
+   * trash selected by deleteToWhere. Used for remote conflict losers.
+   */
+  trashBytes(fileName: string, bytes: ArrayBuffer): Promise<void>;
+  /** AMENDMENTS-1 A1: delete leftover temp files older than one hour. Real runs only. */
+  removeStaleTempFiles?(): Promise<void>;
   /** Remove the folder only if it has no files and no subfolders. Returns true if removed. */
   removeFolderIfEmpty(folderKey: string): Promise<boolean>;
 }
@@ -334,11 +393,12 @@ export interface LocalStore {
 /** Device-local history store, partitioned by vault id (DESIGN.md section 13). */
 export interface HistoryStore {
   loadMeta(vaultId: string): Promise<HistoryMeta | null>;
-  loadBase(vaultId: string): Promise<BaseRecord[]>;
+  /** AMENDMENTS-1 A4: with identityHash, only records tagged with it are returned. */
+  loadBase(vaultId: string, identityHash?: string): Promise<BaseRecord[]>;
   /** Applies all changes; each change is durable when the promise resolves. */
   apply(vaultId: string, changes: BaseChange[]): Promise<void>;
   saveMeta(meta: HistoryMeta): Promise<void>;
-  /** Removes meta and every base record of the vault. */
+  /** Removes every base record of the vault first, then its meta (AMENDMENTS-1 A4). */
   reset(vaultId: string): Promise<void>;
 }
 
@@ -588,14 +648,23 @@ export type AbortReason =
   | "decrypt_failed"
   | "remote_empty_with_history"
   | "local_empty_with_history"
+  /** AMENDMENTS-1 A5. */
+  | "remote_mostly_missing_with_history"
+  | "local_mostly_missing_with_history"
   | "local_listing_inconsistent"
   | "remote_listing_inconsistent"
   | "guard_tripped"
   | "too_many_failures"
-  | "cancelled";
+  | "cancelled"
+  /** AMENDMENTS-1 A11: the run made no progress for WATCHDOG_STALL_MS. */
+  | "stalled";
 
 export interface PlannerInput {
   mode: SyncMode;
+  /**
+   * No history for the current identity. Informational since AMENDMENTS-1 A8: first-sync
+   * behaviour is per key (rows N1 to N4), and the planner does not read this flag.
+   */
   firstSync: boolean;
   conflictAction: ConflictAction;
   protectModifyPercentage: number;
@@ -604,7 +673,7 @@ export interface PlannerInput {
   /** Probe results by key. */
   probes: Record<string, ProbeResult>;
   skipped: SkippedEntry[];
-  /** Base records of the current identity before skip filtering (sanity aborts). */
+  /** Base records of the current identity before skip filtering (sanity aborts S3.3, A5). */
   baseRecordCount: number;
 }
 
@@ -677,7 +746,9 @@ export type SyncWarningCode =
   | "plugin_data_on_remote"
   | "plain_size_unknown"
   | "folder_cleanup_failed"
-  | "guard_override_ignored";
+  | "guard_override_ignored"
+  /** AMENDMENTS-1 A8. */
+  | "key_skipped_repeatedly";
 
 export interface SyncWarning {
   code: SyncWarningCode;
@@ -717,8 +788,9 @@ export interface SyncResult {
   /** Human-readable detail for aborts (for example the bad regex). */
   abortDetail?: string;
   mode: SyncMode;
+  /** No history existed for the current identity when the run started (informational, A8). */
   firstSync: boolean;
-  /** True when this run completed first-sync mode. */
+  /** True when this run started without history and finished with status "ok". */
   firstSyncCompleted: boolean;
   /** Executed (or, for dry runs, planned) items per action. */
   countsByAction: Partial<Record<PlanAction, number>>;

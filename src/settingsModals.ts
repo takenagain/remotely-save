@@ -4,7 +4,6 @@
 
 import { type App, Modal, Notice, Setting } from "obsidian";
 import type { TransItemType } from "./i18n";
-import { clearAllPrevSyncRecordByVault } from "./localdb";
 import type RemotelySavePlugin from "./main"; // unavoidable
 import { stringToFragment } from "./misc";
 
@@ -192,10 +191,9 @@ export class ChangeS3RemotePrefixModal extends Modal {
             ? ""
             : this.newRemotePrefix;
           await this.plugin.saveSettings();
-          await clearAllPrevSyncRecordByVault(
-            this.plugin.db,
-            this.plugin.vaultRandomID
-          );
+          // The new prefix is a new remote identity, so the engine would start a first sync
+          // anyway (S2); resetting now makes that explicit.
+          await this.plugin.resetSyncHistory(false);
           new Notice(t("modal_remoteprefix_s3_notice"));
           this.close();
           this.onChanged?.();
