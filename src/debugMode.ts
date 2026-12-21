@@ -1,7 +1,6 @@
 import type { Vault } from "obsidian";
 
 import {
-  DEFAULT_DEBUG_FOLDER,
   DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX,
 } from "./baseTypes";
 import { readAllSyncPlanRecordTextsByVault } from "./localdb";
@@ -33,10 +32,13 @@ export const exportVaultSyncPlansToFiles = async (
   vault: Vault,
   vaultRandomID: string,
   howMany: number,
-  onlyChange: boolean
-) => {
+  onlyChange: boolean,
+  /** Folder to write into, with a trailing "/". Callers pass the plugin's own hidden folder,
+   * which is never synced, so debug output never shows up in the vault. */
+  folder: string
+): Promise<string> => {
   console.info("exporting sync plans");
-  await mkdirpInVault(DEFAULT_DEBUG_FOLDER, vault);
+  await mkdirpInVault(folder, vault);
   const records = await readAllSyncPlanRecordTextsByVault(db, vaultRandomID);
   let md = "";
   if (records.length === 0) {
@@ -62,9 +64,8 @@ export const exportVaultSyncPlansToFiles = async (
     }
   }
   const ts = Date.now();
-  const filePath = `${DEFAULT_DEBUG_FOLDER}${DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX}${ts}.md`;
-  await vault.create(filePath, md, {
-    mtime: ts,
-  });
+  const filePath = `${folder}${DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX}${ts}.md`;
+  await vault.adapter.write(filePath, md, { mtime: ts });
   console.info("finish exporting sync plans");
+  return filePath;
 };
