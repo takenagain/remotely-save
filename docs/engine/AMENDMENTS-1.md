@@ -1,0 +1,125 @@
+# Design amendments, round 1
+
+These amendments come from an adversarial review of DESIGN.md before implementation. Where they
+conflict with DESIGN.md or REQUIREMENTS.md, **this file wins**. Numbers in brackets are the review
+finding numbers. Implementer and test writer both follow this file.
+
+## A1. Atomic local writes [1]
+`LocalStore.write` (used by `dn+` and `dn!`) never writes the target file in place:
+1. Write the bytes to a hidden temp file in the same folder (`.<name>.rs-tmp-<random>`). The temp
+   name must match the skip rules so a crash never syncs it, and leftovers older than one hour are
+   deleted at the start of the next run.
+2. Re-stat the target and compare it with `expectLocal` (the state the plan was made on). If it
+   changed, abort this operation (`skip:local_changed_during_sync`) and delete the temp file.
+3. If the target exists, move it aside: to the trash when the plan says `trash` (the version was
+   `new` or `chg`), otherwise delete it.
+4. Rename the temp file into place, then set the mtime if the platform allows.
+5. Record the base only if a fresh stat of the target matches what was written (size always; mtime
+   only where the platform honours it). Otherwise leave the old base, so the next run sees a
+   change and handles it with trash.
+Tests: a torn-write fault (crash between steps 1 and 4) and a save-after-write fault (the file
+changes between steps 4 and 5) must lose nothing.
+
+## A2. Remote losers get a local copy [2]
+Before an `up!` that overwrites a remote version this device never synced (bidirectional N4 or
+B5 when the local side wins, push B5), save the remote bytes to the local trash under a name
+that says where they came from (for example `<name>.remote-<timestamp>.<ext>`). Use the bytes the
+equality probe already read; otherwise GET them. If that GET fails, skip the upload this run.
+Remove the bucket-versioning capability check (RS7) and its warning: B2 buckets are always
+versioned, so the check carries no information. P4 ("only ListObjectsV2 per run") then holds
+without an exception. Invariant I1 must not count bucket history as a recoverable copy.
+
+## A3. Encryption marker; wrong or empty password detection [3]
+- A small unencrypted JSON marker object records `{ "format": 1, "encryption": "<method>",
+  "check": "<the configured cipher's encryption of the fixed name 'remotely-save-check'>" }`.
+- Its key must NOT appear in the listing of the sync prefix, because the old plugin, still running
+  on the iPad during the rollout, would choke on an undecryptable name. Use a sibling of the
+  prefix: for prefix `vault/` the key is `vault.remotely-save.json`. For an empty prefix use
+  `.remotely-save.json` and add that exact key to the remote skip rules.
+- Every run reads the marker first. Marker present: the configured method and password must
+  reproduce `check`, otherwise abort `config_invalid` ("encryption settings do not match this
+  remote").
+- Marker absent and remote prefix empty: write the marker, then sync.
+- Marker absent and remote prefix not empty (legacy remote, such as today's `vault/`): continue
+  only if the configured method is an encrypting one AND every listed name decrypts to valid UTF-8
+  that passes path safety (S8). Write the marker at the end of that run, but only if the run
+  completed without errors. Otherwise abort `config_invalid`.
+- The marker's `check` value is part of the identity hash.
+- The encryption name check must not rely on PKCS#7 unpad alone; also require valid UTF-8 and a
+  sane path.
+
+## A4. Identity-tagged base records; crash-safe reset [4]
+Every base record stores the `identityHash` it was written under. The store only ever loads
+records whose tag matches the current identity. No history meta means an empty base. Reset deletes
+the records first and the meta last, so a crash mid-reset leaves no usable stale evidence.
+
+## A5. Stable vault id; stronger empty-side abort [6]
+The history store is keyed by a random vault id stored in a local file inside this plugin's
+folder (`<configDir>/plugins/<pluginId>/device-id`), created on first use. Never derive it from a
+filesystem path. Losing the file just means first-sync behaviour, which is safe.
+Sanity abort S3.3 is extended and stays NOT bypassable: abort when, on either side, fewer than 50%
+of the keys in the base survive the skip rules and are present (`remote_mostly_missing_with_history`
+or `local_mostly_missing_with_history`). Only applies when the base has at least 20 records.
+
+## A6. One-way modes never set up a later deletion [7]
+When a one-way mode skips a deletion on its target side (pull B6: deleted locally, remote unchanged;
+push B8: deleted remotely, local unchanged), it prunes that key's base record. A later
+bidirectional run then sees the surviving side as new and copies it back instead of deleting it.
+
+## A7. Probe results persist; probe failures are per key [8]
+A key that a probe proves equal is adopted (base written) immediately, not at the end of the run.
+Adopting never destroys data. A probe failure skips that key (`skip:probe_failed`) and the run
+continues; a run with more than 50 probe failures stops after adopting what it proved.
+
+## A8. First-sync behaviour is per key, not a global flag [9]
+Drop the global first-sync flag. A key is in "first-sync" when no base record exists for it under
+the current identity, that is, rows N1 to N4. Rows B1 to B10 always use normal-mode behaviour,
+because a base record under the current identity is valid evidence. N4 keeps the rule "remote wins,
+local loser to trash" in bidirectional mode. A persistent failure on one key therefore only delays
+that key. Warn when the same key has been skipped for 5 consecutive runs.
+Restate S2.4 in REQUIREMENTS accordingly: "when both sides exist and differ and there is no base
+record for that key, the remote wins".
+
+## A9. ETag handling [10]
+Normalise every ETag before comparing or storing it: strip a leading `W/` and surrounding quotes,
+and lowercase it. The base takes the ETag from the PUT response. If the PUT response has no ETag,
+do not write the base for that key (the next run re-probes it). Never take the ETag from a later
+HEAD for an upload, because another device may have written in between.
+
+## A10. Consistent local listing [11]
+`LocalStore.list` and `LocalStore.stat` must read the same source of truth: the vault adapter
+(filesystem level: `adapter.list` recursion plus `adapter.stat`), not the metadata cache (`TFile`),
+which lags behind writes. This also covers the config folder, which the cache does not index.
+
+## A11. S3 transport and hangs [12]
+Always use the Obsidian `requestUrl` based HTTP handler (`ObsHttpHandler`), whatever the old
+`bypassCorsLocally` value was; the setting is dropped. Give every request a timeout (60 s, or
+proportionally longer for large bodies), and add a run-level watchdog that releases the run lock and
+reports an error if a run makes no progress for 5 minutes.
+
+## A12. Never sync this plugin's own folder [13]
+Skip the whole `<configDir>/plugins/<pluginId>/` folder (code, settings, device id), not just
+`data.json`. Plugin updates are installed per device (BRAT), never through sync. Existing remote
+objects under that path are left untouched and reported in the dry run.
+
+## A13. No equality on second-precision mtime alone [14]
+For B4 and B5 and the equality probe: a quick check may conclude "equal" only if sizes match and
+the millisecond client mtimes match exactly (the `MTime` metadata keeps milliseconds). If not,
+byte-compare files up to 1 MiB; larger files fall back to the existing probe order. Second-precision
+server times never prove equality on their own.
+
+## A14. Encryption methods [15]
+This engine supports `rclone-base64` and no encryption (only for an empty or marker-confirmed
+unencrypted remote, per A3). `openssl-base64` aborts with `config_invalid`: its random name salt
+makes absence checks and pre-upload checks meaningless.
+
+## A15. Test fakes and spec fixes [16, 17]
+- `MemLocal` gets modes for a case-insensitive filesystem and for NFC/NFD-normalising filesystems,
+  and the simulation runs part of its iterations in those modes.
+- Fault injection adds the torn write and save-after-write faults (A1).
+- Absence confirmation treats an iCloud placeholder sibling (`.<name>.icloud`) as present.
+
+## Not adopted
+- [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not
+  empty on its own, so a slow loss stays recoverable. Revisit if deletion to the system trash
+  becomes the default.
