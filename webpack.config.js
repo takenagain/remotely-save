@@ -28,6 +28,8 @@ module.exports = {
     filename: "main.js",
     path: __dirname,
     libraryTarget: "commonjs",
+    // Fork fix: no "auto" publicPath; Obsidian runs the bundle without a script URL.
+    publicPath: "",
   },
   plugins: [
     new webpack.DefinePlugin({

@@ -12,7 +12,6 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
-import { Upload } from "@aws-sdk/lib-storage";
 import type { HttpHandlerOptions } from "@aws-sdk/types";
 import {
   FetchHttpHandler,
@@ -117,7 +116,19 @@ class ObsHttpHandler extends FetchHttpHandler {
     };
 
     const raceOfPromises = [
-      requestUrl(param).then((rsp) => {
+      requestUrl({ ...param, throw: false }).then((rsp) => {
+        // Obsidian's default (throw: true) drops the S3 error body and throws
+        // an error without $metadata, so the SDK never retries 5xx. With
+        // throw: false we return error responses like FetchHttpHandler does:
+        // the SDK parses the S3 error and retries 500/502/503/504 itself.
+        // The body is logged because the SDK error may not keep it (e.g. B2
+        // answers some errors with JSON instead of S3 XML).
+        if (rsp.status >= 400) {
+          const bodyText = new TextDecoder().decode(rsp.arrayBuffer);
+          console.error(
+            `S3 ${method} ${request.path} status ${rsp.status}: ${bodyText.slice(0, 1000)}`
+          );
+        }
         const headers = rsp.headers;
         const headersLower: Record<string, string> = {};
         for (const key of Object.keys(headers)) {
@@ -240,6 +251,10 @@ const getS3Client = (s3Config: S3Config) => {
         undefined,
         s3Config.reverseProxyNoSignUrl
       ),
+      // Only compute and validate checksums when an operation requires them.
+      // This is the configuration verified against Backblaze B2.
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
     });
   } else {
     s3Client = new S3Client({
@@ -250,6 +265,10 @@ const getS3Client = (s3Config: S3Config) => {
         accessKeyId: s3Config.s3AccessKeyID,
         secretAccessKey: s3Config.s3SecretAccessKey,
       },
+      // Only compute and validate checksums when an operation requires them.
+      // This is the configuration verified against Backblaze B2.
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
     });
   }
 
@@ -698,7 +717,6 @@ export class FakeFsS3 extends FakeFs {
       throw Error(`_writeFileFromRoot should only accept prefix-ed path`);
     }
 
-    const bytesIn5MB = 5242880;
     const body = new Uint8Array(content);
 
     let contentType = DEFAULT_CONTENT_TYPE;
@@ -706,12 +724,13 @@ export class FakeFsS3 extends FakeFs {
       mime.contentType(mime.lookup(key) || DEFAULT_CONTENT_TYPE) ||
       DEFAULT_CONTENT_TYPE;
 
-    const upload = new Upload({
-      client: this.s3Client,
-      queueSize: this.s3Config.partsConcurrency, // concurrency
-      partSize: bytesIn5MB, // minimal 5MB by default
-      leavePartsOnError: false,
-      params: {
+    // Always a single PutObject, never multipart. Backblaze B2 rejects the
+    // multipart CreateMultipartUpload POST with 400 "Attempt to bypass CORS
+    // when mode = no-cors". The body is already in memory, so multipart
+    // gives nothing here. This is the same request lib-storage sends for
+    // bodies that fit in one part.
+    await this.s3Client.send(
+      new PutObjectCommand({
         Bucket: this.s3Config.s3BucketName,
         Key: key,
         Body: body,
@@ -720,12 +739,8 @@ export class FakeFsS3 extends FakeFs {
           MTime: `${mtime / 1000.0}`,
           CTime: `${ctime / 1000.0}`,
         },
-      },
-    });
-    upload.on("httpUploadProgress", (progress) => {
-      // console.info(progress);
-    });
-    await upload.done();
+      })
+    );
 
     return await this._statFromRoot(key);
   }
