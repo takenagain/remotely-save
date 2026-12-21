@@ -40,6 +40,7 @@ const CHANGED_SETTING_LABELS: Record<string, TransItemType> = {
   concurrency: "settings_concurrency",
   skipSizeLargerThan: "settings_skiplargefiles",
   ignorePaths: "settings_ignorepaths",
+  syncHiddenFolders: "settings_synchiddenfolders",
   syncConfigDir: "settings_configdir",
 };
 

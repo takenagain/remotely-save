@@ -108,4 +108,22 @@ describe("Engine impl: Obsidian local store", () => {
     await store.list();
     assert.deepEqual(a.removed, ["notes/.b.md.rs-tmp-old0000001"]);
   });
+
+  it("walks a listed hidden folder and still prunes the other hidden folders", async () => {
+    const a = vault();
+    a.addFile(".smart-env/multi/a.ajson", 5, Date.now() - 5 * HOUR);
+    a.addFile(".trash/old.md", 6, Date.now() - 5 * HOUR);
+    const store = new ObsidianLocalStore({ adapter: a } as never, {
+      configDir: ".obsidian",
+      pluginId: "remotely-save",
+      syncConfigDir: true,
+      deleteToWhere: "obsidian",
+      syncHiddenFolders: [".smart-env"],
+    });
+    const keys = (await store.list()).files.map((f) => f.key);
+    assert.ok(keys.includes(".smart-env/multi/a.ajson"));
+    assert.ok(!keys.includes(".trash/old.md"));
+    const without = (await makeStore(a).list()).files.map((f) => f.key);
+    assert.ok(!without.includes(".smart-env/multi/a.ajson"));
+  });
 });

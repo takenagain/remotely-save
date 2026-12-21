@@ -26,6 +26,8 @@ export interface ObsidianLocalOptions {
   pluginId: string;
   syncConfigDir: boolean;
   deleteToWhere: DeleteDestination;
+  /** Top-level hidden folders to walk anyway (the skip rules sync them too). */
+  syncHiddenFolders?: string[];
 }
 
 /** mtime, else ctime, else 0 (the engine skips a file with both 0: local_stat_invalid). */
@@ -97,6 +99,9 @@ export class ObsidianLocalStore implements LocalStore {
     const name = baseName(folder);
     if (folder === this.opts.configDir) {
       return !this.opts.syncConfigDir;
+    }
+    if ((this.opts.syncHiddenFolders ?? []).includes(folder.split("/")[0])) {
+      return false;
     }
     return (
       folder === this.ownFolder ||

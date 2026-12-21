@@ -137,6 +137,7 @@ export const applySkipRules: ApplySkipRulesFn = (input) => {
   }
   const own = `${configDir}/plugins/${pluginId}/`;
   const sizeLimit = settings.skipSizeLargerThan ?? -1;
+  const includedHidden = new Set(settings.syncHiddenFolders ?? []);
 
   const entries = new Map<string, Entry>();
   const entryOf = (key: string): Entry => {
@@ -201,7 +202,11 @@ export const applySkipRules: ApplySkipRulesFn = (input) => {
     if (inCfg && !settings.syncConfigDir) {
       return "config_dir_disabled";
     }
-    if (!inCfg && segs.some((s) => s.startsWith("."))) {
+    if (
+      !inCfg &&
+      !includedHidden.has(segs[0]) &&
+      segs.some((s) => s.startsWith("."))
+    ) {
       return "hidden";
     }
     if (inCfg && segs.slice(1).some((s) => WORKSPACE_SEGMENTS.has(s))) {

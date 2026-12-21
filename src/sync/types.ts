@@ -54,6 +54,11 @@ export interface EngineSettings {
   protectModifyPercentage: number;
   /** JavaScript regex sources, one per entry, no flags. Default []. UI group: advanced. */
   ignorePaths: string[];
+  /**
+   * Top-level hidden folders (".smart-env") synced despite the hidden-folder rule, with all their
+   * contents. Optional; absent means []. UI group: advanced.
+   */
+  syncHiddenFolders?: string[];
   /** Bytes. Values <= 0 mean "off". Default -1. UI group: advanced. */
   skipSizeLargerThan: number;
   /** Default "system". UI group: advanced. */
@@ -483,7 +488,10 @@ export interface SkippedEntry {
 export interface SkipRuleInput {
   settings: Pick<
     EngineSettings,
-    "syncConfigDir" | "ignorePaths" | "skipSizeLargerThan"
+    | "syncConfigDir"
+    | "ignorePaths"
+    | "skipSizeLargerThan"
+    | "syncHiddenFolders"
   >;
   configDir: string;
   pluginId: string;

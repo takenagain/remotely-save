@@ -122,6 +122,25 @@ describe("Engine impl: skip rules", () => {
     });
   }
 
+  it("syncHiddenFolders syncs a listed top-level hidden folder and nothing else hidden", () => {
+    const over = {
+      settings: {
+        syncConfigDir: true,
+        ignorePaths: [],
+        skipSizeLargerThan: -1,
+        syncHiddenFolders: [".smart-env"],
+      },
+    };
+    for (const side of ["local", "remote", "base"] as const) {
+      assert.equal(reasonAs(".smart-env/multi/a.ajson", side, over), "sync");
+      assert.equal(reasonAs(".smart-env/.cache/x.json", side, over), "sync");
+      assert.equal(reasonAs(".trash/old.md", side, over), "hidden");
+      assert.equal(reasonAs("Notes/.smart-env/a.ajson", side, over), "hidden");
+      assert.equal(reasonAs(".smart-env/.DS_Store", side, over), "junk");
+      assert.equal(reasonAs(".smart-env/.a.ajson.rs-tmp-abc123", side, over), "junk");
+    }
+  });
+
   it("syncConfigDir=false skips the config dir, data.json stays plugin_data", () => {
     const over = {
       settings: {

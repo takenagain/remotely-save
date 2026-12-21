@@ -370,6 +370,7 @@ const runLocked = async (
       syncConfigDir: settings.syncConfigDir,
       ignorePaths: settings.ignorePaths,
       skipSizeLargerThan: settings.skipSizeLargerThan,
+      syncHiddenFolders: settings.syncHiddenFolders ?? [],
     },
     configDir: ctx.configDir,
     pluginId: ctx.pluginId,

@@ -70,6 +70,7 @@ export interface RemotelySavePluginSettings {
   lang?: LangTypeAndAuto;
   skipSizeLargerThan?: number;
   ignorePaths?: string[];
+  syncHiddenFolders?: string[];
   enableStatusBarInfo?: boolean;
   deleteToWhere?: "system" | "obsidian";
   conflictAction?: ConflictActionType;

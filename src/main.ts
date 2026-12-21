@@ -219,6 +219,7 @@ export default class RemotelySavePlugin extends Plugin {
         pluginId: this.manifest.id,
         syncConfigDir: this.settings.syncConfigDir ?? false,
         deleteToWhere: this.settings.deleteToWhere ?? "system",
+        syncHiddenFolders: toEngineSettings(this.settings).syncHiddenFolders,
       });
       result = await runSync(
         {

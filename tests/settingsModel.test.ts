@@ -9,6 +9,7 @@ import {
 } from "../src/importExport";
 import {
   DEFAULT_SETTINGS,
+  asHiddenFolderList,
   normalizeSettings,
   toEngineSettings,
 } from "../src/settingsModel";
@@ -137,7 +138,7 @@ describe("Settings model: normalizeSettings", () => {
     );
   });
 
-  it("gives the engine its eight settings", () => {
+  it("gives the engine its nine settings", () => {
     const e = toEngineSettings(
       normalizeSettings({
         syncDirection: "incremental_pull_only",
@@ -152,6 +153,7 @@ describe("Settings model: normalizeSettings", () => {
       concurrency: 5,
       protectModifyPercentage: 10,
       ignorePaths: ["^a/"],
+      syncHiddenFolders: [],
       skipSizeLargerThan: -1,
       deleteToWhere: "system",
     });
@@ -325,5 +327,21 @@ describe("Settings model: settings links", () => {
     );
     assert.equal(parseSettingsLink({ func: "other" }).status, "error");
     assert.equal(parseSettingsLink({ func: "settings" }).status, "error");
+  });
+});
+
+describe("Settings model: syncHiddenFolders", () => {
+  it("keeps only top-level names that start with a dot", () => {
+    assert.deepEqual(
+      asHiddenFolderList([" .smart-env/ ", ".smart-env", "notes", ".a/b", ".", "..", 3, ".trash"]),
+      [".smart-env", ".trash"]
+    );
+  });
+  it("defaults to none and reaches the engine settings", () => {
+    assert.deepEqual(normalizeSettings({}).syncHiddenFolders, []);
+    assert.deepEqual(
+      toEngineSettings(normalizeSettings({ syncHiddenFolders: [".smart-env"] })).syncHiddenFolders,
+      [".smart-env"]
+    );
   });
 });

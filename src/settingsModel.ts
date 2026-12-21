@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   lang: "auto",
   skipSizeLargerThan: -1,
   ignorePaths: [],
+  syncHiddenFolders: [],
   enableStatusBarInfo: true,
   deleteToWhere: "system",
   conflictAction: "keep_newer",
@@ -113,6 +114,15 @@ const clamped = (x: unknown, min: number, max: number, fallback: number) =>
 
 const asStringList = (x: unknown): string[] =>
   Array.isArray(x) ? x.filter((y): y is string => typeof y === "string") : [];
+
+/** Top-level hidden folder names: one segment starting with ".", not "." or "..". */
+export const asHiddenFolderList = (x: unknown): string[] => [
+  ...new Set(
+    asStringList(x)
+      .map((y) => y.trim().replace(/\/+$/, ""))
+      .filter((y) => /^\.[^/]+$/.test(y) && y !== "..")
+  ),
+];
 
 const oneOf = <T extends string>(
   x: unknown,
@@ -217,6 +227,7 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
     lang: asString(src.lang, d.lang!) as LangTypeAndAuto,
     skipSizeLargerThan: asNumber(src.skipSizeLargerThan, d.skipSizeLargerThan!),
     ignorePaths: asStringList(src.ignorePaths),
+    syncHiddenFolders: asHiddenFolderList(src.syncHiddenFolders),
     enableStatusBarInfo: asBool(
       src.enableStatusBarInfo,
       d.enableStatusBarInfo!
@@ -258,6 +269,7 @@ export const toEngineSettings = (
   concurrency: s.concurrency ?? 5,
   protectModifyPercentage: s.protectModifyPercentage ?? 10,
   ignorePaths: (s.ignorePaths ?? []).filter((x) => x.trim() !== ""),
+  syncHiddenFolders: asHiddenFolderList(s.syncHiddenFolders),
   skipSizeLargerThan:
     (s.skipSizeLargerThan ?? -1) > 0 ? s.skipSizeLargerThan! : -1,
   deleteToWhere: s.deleteToWhere ?? "system",

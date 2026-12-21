@@ -35,7 +35,11 @@ import {
   PasswordModal,
   SyncConfigDirModal,
 } from "./settingsModals";
-import { CONFLICT_ACTIONS, SYNC_MODES } from "./settingsModel";
+import {
+  CONFLICT_ACTIONS,
+  SYNC_MODES,
+  asHiddenFolderList,
+} from "./settingsModel";
 import { SettingsTransferModal } from "./settingsTransfer";
 
 const getEyesElements = () => {
@@ -889,6 +893,15 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     () => plugin.settings.ignorePaths ?? [],
     (val) => {
       plugin.settings.ignorePaths = val;
+    }
+  );
+
+  addPathList(
+    t("settings_synchiddenfolders"),
+    t("settings_synchiddenfolders_desc"),
+    () => plugin.settings.syncHiddenFolders ?? [],
+    (val) => {
+      plugin.settings.syncHiddenFolders = asHiddenFolderList(val);
     }
   );
 };
