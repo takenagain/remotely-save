@@ -12,11 +12,6 @@
   font-weight: bold;
 }
 
-.settings-auth-related {
-  border-top: 1px solid var(--background-modifier-border);
-  padding-top: 18px;
-}
-
 .settings-percentage-custom-hide {
   display: none;
 }
@@ -25,220 +20,243 @@
   display: none;
 }
 
-.s3-disclaimer {
-  font-weight: bold;
-}
-.s3-hide {
-  display: none;
-}
-
-.dropbox-disclaimer {
-  font-weight: bold;
-}
-.dropbox-hide {
-  display: none;
-}
-
-.dropbox-auth-button-hide {
-  display: none;
-}
-
-.dropbox-revoke-auth-button-hide {
-  display: none;
-}
-
-.onedrive-disclaimer {
-  font-weight: bold;
-}
-.onedrive-hide {
-  display: none;
-}
-
-.onedrive-auth-button-hide {
-  display: none;
-}
-
-.onedrive-revoke-auth-button-hide {
-  display: none;
-}
-
-.onedrivefull-allow-to-use-hide {
-  display: none;
-}
-
-.onedrivefull-disclaimer {
-  font-weight: bold;
-}
-.onedrivefull-hide {
-  display: none;
-}
-
-.onedrivefull-auth-button-hide {
-  display: none;
-}
-
-.onedrivefull-revoke-auth-button-hide {
-  display: none;
-}
-
-.webdav-disclaimer {
-  font-weight: bold;
-}
-.webdav-hide {
-  display: none;
-}
-
-.webdav-customheaders-textarea {
-  font-family: monospace;
-}
-
-.webdis-disclaimer {
-  font-weight: bold;
-}
-.webdis-hide {
-  display: none;
-}
-
-.googledrive-disclaimer {
-  font-weight: bold;
-}
-.googledrive-hide {
-  display: none;
-}
-
-.googledrive-allow-to-use-hide {
-  display: none;
-}
-
-.googledrive-auth-button-hide {
-  display: none;
-}
-
-.googledrive-revoke-auth-button-hide {
-  display: none;
-}
-
-.box-disclaimer {
-  font-weight: bold;
-}
-.box-hide {
-  display: none;
-}
-
-.box-allow-to-use-hide {
-  display: none;
-}
-
-.box-auth-button-hide {
-  display: none;
-}
-
-.box-revoke-auth-button-hide {
-  display: none;
-}
-
-.pcloud-disclaimer {
-  font-weight: bold;
-}
-.pcloud-hide {
-  display: none;
-}
-
-.pcloud-allow-to-use-hide {
-  display: none;
-}
-
-.pcloud-auth-button-hide {
-  display: none;
-}
-
-.pcloud-revoke-auth-button-hide {
-  display: none;
-}
-
-.yandexdisk-disclaimer {
-  font-weight: bold;
-}
-.yandexdisk-hide {
-  display: none;
-}
-
-.yandexdisk-allow-to-use-hide {
-  display: none;
-}
-
-.yandexdisk-auth-button-hide {
-  display: none;
-}
-
-.yandexdisk-revoke-auth-button-hide {
-  display: none;
-}
-
-.koofr-disclaimer {
-  font-weight: bold;
-}
-.koofr-hide {
-  display: none;
-}
-
-.koofr-allow-to-use-hide {
-  display: none;
-}
-
-.koofr-auth-button-hide {
-  display: none;
-}
-
-.koofr-revoke-auth-button-hide {
-  display: none;
-}
-
-.azureblobstorage-disclaimer {
-  font-weight: bold;
-}
-.azureblobstorage-hide {
-  display: none;
-}
-
-.azureblobstorage-allow-to-use-hide {
-  display: none;
-}
-
-.qrcode-img {
-  width: 350px;
-  height: 350px;
-}
-
-.ignorepaths-textarea {
-  font-family: monospace;
-}
-
-.onlyallowpaths-textarea {
-  font-family: monospace;
-}
-
-.logtohttpserver-warning {
-  color: red;
-  font-weight: bolder;
-}
-
 .setting-need-wrapping .setting-item-control {
   /* flex-wrap: wrap; */
   display: grid;
 }
 
-.pro-disclaimer {
-  font-weight: bold;
+/* ------------------------------------------------------------------------ */
+/* Settings tab                                                             */
+/* ------------------------------------------------------------------------ */
+
+.remotely-save-settings,
+.remotely-save-modal {
+  overflow-wrap: break-word;
+  /* lets the rules below react to the width of the tab, not of the window */
+  container-type: inline-size;
 }
-.pro-hide {
+
+.remotely-save-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2, 8px);
+}
+
+.remotely-save-settings-header .remotely-save-settings-title {
+  margin: 0;
+  min-width: 0;
+}
+
+.remotely-save-settings-header .extra-setting-button {
+  flex: 0 0 auto;
+}
+
+.remotely-save-warning {
+  border-inline-start: 3px solid var(--text-error);
+  padding: var(--size-2-2, 4px) 0 var(--size-2-2, 4px) var(--size-4-3, 12px);
+  font-weight: var(--font-semibold, 600);
+}
+
+.remotely-save-password-toggle {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  padding: 0 var(--size-2-2, 4px);
+  color: var(--icon-color, inherit);
+}
+
+.remotely-save-password-toggle svg {
+  width: var(--icon-s, 16px);
+  height: var(--icon-s, 16px);
+}
+
+/* Collapsible groups of advanced settings (<details>, closed by default) */
+
+.remotely-save-group {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  margin: var(--size-4-3, 12px) 0;
+}
+
+.remotely-save-group-summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: var(--size-4-2, 8px);
+  align-items: baseline;
+  padding: var(--size-4-3, 12px);
+  cursor: pointer;
+  list-style: none;
+}
+
+.remotely-save-group-summary::-webkit-details-marker {
   display: none;
 }
 
-.pro-auth-button-hide {
+.remotely-save-group-summary::before {
+  content: "\203A"; /* single right-pointing angle quotation mark */
+  grid-column: 1;
+  grid-row: 1;
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+  color: var(--text-muted);
+  transition: transform 0.1s ease-in-out;
+}
+
+.remotely-save-group[open] > .remotely-save-group-summary::before {
+  transform: rotate(90deg);
+}
+
+.remotely-save-group-title {
+  grid-column: 2;
+  font-weight: var(--font-semibold, 600);
+}
+
+.remotely-save-group-summary .setting-item-description {
+  grid-column: 2;
+  padding-top: var(--size-2-1, 2px);
+}
+
+.remotely-save-group-body {
+  padding: 0 var(--size-4-3, 12px) var(--size-4-2, 8px);
+}
+
+.remotely-save-paths-textarea,
+.remotely-save-import-field {
+  font-family: var(--font-monospace);
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+/* Rows whose control is a text area: the control always goes under the label */
+.remotely-save-settings .setting-item.remotely-save-stacked {
+  flex-wrap: wrap;
+}
+
+.remotely-save-settings .remotely-save-stacked .setting-item-info {
+  flex: 1 1 100%;
+  margin-inline-end: 0;
+}
+
+.remotely-save-settings .remotely-save-stacked .setting-item-control {
+  flex: 1 1 100%;
+  padding-top: var(--size-4-2, 8px);
+}
+
+/* Export / import dialog */
+
+.remotely-save-qrcode {
+  text-align: center;
+}
+
+.remotely-save-qrcode:empty {
   display: none;
 }
 
-.pro-revoke-auth-button-hide {
+.remotely-save-qrcode-img {
+  /* natural size, or the dialog width if that is smaller; keep modules sharp */
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+  background: #ffffff;
+}
+
+.remotely-save-transfer-buttons {
+  border-top: none;
+}
+
+.remotely-save-transfer-buttons .setting-item-info {
   display: none;
+}
+
+.remotely-save-transfer-buttons .setting-item-control {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Narrow screens: phones, tablets, narrow windows.                         */
+/* Labels on top, controls underneath, text fields at full width.           */
+/* The same rules appear twice: once for Obsidian mobile (.is-mobile),      */
+/* once for any narrow settings pane (container query).                     */
+/* ------------------------------------------------------------------------ */
+
+.is-mobile .remotely-save-settings .setting-item:not(.setting-item-heading),
+.is-mobile .remotely-save-modal .setting-item:not(.setting-item-heading) {
+  flex-wrap: wrap;
+}
+
+.is-mobile .remotely-save-settings .setting-item-control {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.is-mobile .remotely-save-settings .setting-item-control select {
+  max-width: 100%;
+}
+
+.is-mobile .remotely-save-settings .remotely-save-wide .setting-item-info {
+  flex: 1 1 100%;
+  margin-inline-end: 0;
+}
+
+.is-mobile .remotely-save-settings .remotely-save-wide .setting-item-control {
+  flex: 1 1 100%;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  padding-top: var(--size-4-2, 8px);
+}
+
+.is-mobile .remotely-save-settings .remotely-save-wide input[type="text"],
+.is-mobile .remotely-save-settings .remotely-save-wide input[type="password"],
+.is-mobile .remotely-save-settings .remotely-save-wide textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.is-mobile .remotely-save-settings .remotely-save-wide button {
+  flex: 0 0 auto;
+}
+
+@container (max-width: 560px) {
+  .remotely-save-settings .setting-item:not(.setting-item-heading),
+  .remotely-save-modal .setting-item:not(.setting-item-heading) {
+    flex-wrap: wrap;
+  }
+
+  .remotely-save-settings .setting-item-control {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .remotely-save-settings .setting-item-control select {
+    max-width: 100%;
+  }
+
+  .remotely-save-settings .remotely-save-wide .setting-item-info {
+    flex: 1 1 100%;
+    margin-inline-end: 0;
+  }
+
+  .remotely-save-settings .remotely-save-wide .setting-item-control {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    padding-top: var(--size-4-2, 8px);
+  }
+
+  .remotely-save-settings .remotely-save-wide input[type="text"],
+  .remotely-save-settings .remotely-save-wide input[type="password"],
+  .remotely-save-settings .remotely-save-wide textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .remotely-save-settings .remotely-save-wide button {
+    flex: 0 0 auto;
+  }
 }

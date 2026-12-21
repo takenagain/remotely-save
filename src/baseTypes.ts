@@ -3,48 +3,14 @@
  * To avoid circular dependency.
  */
 
-import type {
-  AzureBlobStorageConfig,
-  BoxConfig,
-  GoogleDriveConfig,
-  KoofrConfig,
-  OnedriveFullConfig,
-  PCloudConfig,
-  ProConfig,
-  YandexDiskConfig,
-} from "../pro/src/baseTypesPro";
 import type { LangTypeAndAuto } from "./i18n";
-
-declare global {
-  var DEFAULT_DROPBOX_APP_KEY: string;
-  var DEFAULT_ONEDRIVE_CLIENT_ID: string;
-  var DEFAULT_ONEDRIVE_AUTHORITY: string;
-}
-
-export const DROPBOX_APP_KEY = global.DEFAULT_DROPBOX_APP_KEY;
-export const ONEDRIVE_CLIENT_ID = global.DEFAULT_ONEDRIVE_CLIENT_ID;
-export const ONEDRIVE_AUTHORITY = global.DEFAULT_ONEDRIVE_AUTHORITY;
 
 export const DEFAULT_CONTENT_TYPE = "application/octet-stream";
 
-export type SUPPORTED_SERVICES_TYPE =
-  | "s3"
-  | "webdav"
-  | "dropbox"
-  | "onedrive"
-  | "onedrivefull"
-  | "webdis"
-  | "googledrive"
-  | "box"
-  | "pcloud"
-  | "yandexdisk"
-  | "koofr"
-  | "azureblobstorage";
-
-export type SUPPORTED_SERVICES_TYPE_WITH_REMOTE_BASE_DIR = Exclude<
-  SUPPORTED_SERVICES_TYPE,
-  "s3" | "azureblobstorage"
->;
+/**
+ * The only remote storage this fork supports.
+ */
+export type ServiceType = "s3";
 
 export interface S3Config {
   s3Endpoint: string;
@@ -53,6 +19,11 @@ export interface S3Config {
   s3SecretAccessKey: string;
   s3BucketName: string;
 
+  /**
+   * How many HEAD requests run in parallel while listing the bucket
+   * with `useAccurateMTime` on. The historical name comes from multipart
+   * uploads, which this fork no longer uses (uploads are one PutObject).
+   */
   partsConcurrency?: number;
   forcePathStyle?: boolean;
   remotePrefix?: string;
@@ -68,76 +39,16 @@ export interface S3Config {
   bypassCorsLocally?: boolean;
 }
 
-export interface DropboxConfig {
-  accessToken: string;
-  clientID: string;
-  refreshToken: string;
-  accessTokenExpiresInSeconds: number;
-  accessTokenExpiresAtTime: number;
-  accountID: string;
-  username: string;
-  credentialsShouldBeDeletedAtTime?: number;
-  remoteBaseDir?: string;
-}
-
-export type WebdavAuthType = "digest" | "basic";
-export type WebdavDepthType =
-  | "auto" // deprecated on 20240116
-  | "auto_unknown" // deprecated on 20240116
-  | "auto_1" // deprecated on 20240116
-  | "auto_infinity" // deprecated on 20240116
-  | "manual_1"
-  | "manual_infinity";
-
-export interface WebdavConfig {
-  address: string;
-  username: string;
-  password: string;
-  authType: WebdavAuthType;
-
-  depth?: WebdavDepthType;
-  remoteBaseDir?: string;
-
-  customHeaders?: string;
-
-  /**
-   * @deprecated
-   */
-  manualRecursive: boolean; // deprecated in 0.3.6, use depth
-}
-
-export interface OnedriveConfig {
-  accessToken: string;
-  clientID: string;
-  authority: string;
-  refreshToken: string;
-  accessTokenExpiresInSeconds: number;
-  accessTokenExpiresAtTime: number;
-  deltaLink: string;
-  username: string;
-  credentialsShouldBeDeletedAtTime?: number;
-  remoteBaseDir?: string;
-  emptyFile: "skip" | "error";
-  kind: "onedrive";
-}
-
-export interface WebdisConfig {
-  address: string;
-  username?: string;
-  password?: string;
-  remoteBaseDir?: string;
-}
-
-export type SyncDirectionType =
+/**
+ * The three sync modes offered in the settings screen.
+ * The stored values are the historical ones so that the current engine understands them.
+ */
+export type SyncModeType =
   | "bidirectional"
   | "incremental_pull_only"
-  | "incremental_push_only"
-  | "incremental_pull_and_delete_only"
-  | "incremental_push_and_delete_only";
+  | "incremental_push_only";
 
 export type CipherMethodType = "rclone-base64" | "openssl-base64" | "unknown";
-
-export type QRExportType = "basic_and_advanced" | SUPPORTED_SERVICES_TYPE;
 
 export interface ProfilerConfig {
   enable?: boolean;
@@ -145,22 +56,37 @@ export interface ProfilerConfig {
   recordSize?: boolean;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+// Old-engine compatibility. The engine in pro/ is still bundled until the new
+// engine lands; it is typed against the names below. Nothing else should use them.
+////////////////////////////////////////////////////////////////////////////////
+
+// TEMP(pro-removal): replaced when the new engine lands
+export type SUPPORTED_SERVICES_TYPE =
+  | ServiceType
+  | "dropbox"
+  | "onedrivefull"
+  | "googledrive"
+  | "box"
+  | "pcloud"
+  | "yandexdisk"
+  | "koofr"
+  | "azureblobstorage";
+
+// TEMP(pro-removal): replaced when the new engine lands
+export type SyncDirectionType =
+  | SyncModeType
+  | "incremental_pull_and_delete_only"
+  | "incremental_push_and_delete_only";
+
+// TEMP(pro-removal): replaced when the new engine lands
+export const OAUTH2_FORCE_EXPIRE_MILLISECONDS = 1000 * 60 * 60 * 24 * 80;
+
 export interface RemotelySavePluginSettings {
   s3: S3Config;
-  webdav: WebdavConfig;
-  dropbox: DropboxConfig;
-  onedrive: OnedriveConfig;
-  onedrivefull: OnedriveFullConfig;
-  webdis: WebdisConfig;
-  googledrive: GoogleDriveConfig;
-  box: BoxConfig;
-  pcloud: PCloudConfig;
-  yandexdisk: YandexDiskConfig;
-  koofr: KoofrConfig;
-  azureblobstorage: AzureBlobStorageConfig;
 
   password: string;
-  serviceType: SUPPORTED_SERVICES_TYPE;
+  serviceType: ServiceType;
   currLogLevel?: string;
   autoRunEveryMilliseconds?: number;
   initRunAfterMilliseconds?: number;
@@ -180,7 +106,7 @@ export interface RemotelySavePluginSettings {
   conflictAction?: ConflictActionType;
 
   protectModifyPercentage?: number;
-  syncDirection?: SyncDirectionType;
+  syncDirection?: SyncModeType;
 
   obfuscateSettingFile?: boolean;
 
@@ -190,7 +116,7 @@ export interface RemotelySavePluginSettings {
 
   profiler?: ProfilerConfig;
 
-  pro?: ProConfig;
+  pro?: import("../pro/src/baseTypesPro").ProConfig; // TEMP(pro-removal): replaced when the new engine lands
 
   /**
    * @deprecated
@@ -214,26 +140,13 @@ export interface RemotelySavePluginSettings {
 }
 
 export const COMMAND_URI = "remotely-save";
-export const COMMAND_CALLBACK = "remotely-save-cb";
-export const COMMAND_CALLBACK_ONEDRIVE = "remotely-save-cb-onedrive";
-export const COMMAND_CALLBACK_DROPBOX = "remotely-save-cb-dropbox";
-
-export interface UriParams {
-  func?: string;
-  vault?: string;
-  ver?: string;
-  data?: string;
-}
-
-// 80 days
-export const OAUTH2_FORCE_EXPIRE_MILLISECONDS = 1000 * 60 * 60 * 24 * 80;
 
 export type EmptyFolderCleanType = "skip" | "clean_both";
 
 export type ConflictActionType =
   | "keep_newer"
   | "keep_larger"
-  | "smart_conflict";
+  | "smart_conflict"; // TEMP(pro-removal): legacy value, normalised to keep_newer on load
 
 export type DecisionTypeForMixedEntity =
   | "only_history"

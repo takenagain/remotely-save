@@ -7,39 +7,15 @@ const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: {
     s3AccessKeyID: "acc",
   } as any,
-  webdav: {
-    address: "addr",
-  } as any,
-  dropbox: {
-    username: "测试中文",
-  } as any,
-  onedrive: {
-    username: "test 🍎 emoji",
-  } as any,
-  onedrivefull: {
-    username: "test 🍎 emoji",
-  } as any,
-  webdis: {
-    address: "addr",
-  } as any,
-  googledrive: {
-    refreshToken: "xxx",
-  } as any,
-  box: {
-    refreshToken: "xxx",
-  } as any,
-  pcloud: {
-    accessToken: "xxx",
-  } as any,
-  yandexdisk: {
-    refreshToken: "xxx",
-  } as any,
-  koofr: {
-    refreshToken: "xxx",
-  } as any,
-  azureblobstorage: {
-    containerSasUrl: "http://127.0.0.1",
-  } as any,
+  // keys of removed remote services are kept as they are on disk
+  ...({
+    dropbox: {
+      username: "测试中文",
+    },
+    onedrive: {
+      username: "test 🍎 emoji",
+    },
+  } as any),
   password: "password",
   serviceType: "s3",
   currLogLevel: "info",

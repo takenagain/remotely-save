@@ -1,141 +1,269 @@
-import cloneDeep from "lodash/cloneDeep";
-import QRCode from "qrcode";
+/**
+ * Moving settings between devices with a link (or the QR code of that link).
+ *
+ * Link format, version 2:
+ *
+ *   obsidian://remotely-save?func=settings&v=2&from=<vault name>&d=<payload>
+ *
+ * - `d` is base64url (no padding) of the UTF-8 JSON of the transferable
+ *   settings that differ from their defaults. On import, every transferable
+ *   setting missing from `d` is reset to its default, so the result is the
+ *   same as on the exporting device.
+ * - `from` is the exporting vault's name, shown before importing. It is not
+ *   called `vault` on purpose: Obsidian reads `vault` to choose which vault
+ *   opens the link, so a different vault name on the other device would stop
+ *   the link before it reaches this plugin.
+ *
+ * Links from older versions (`data=<percent-encoded JSON>`, `vault=...`) are
+ * still accepted. They carried part of the settings: only the transferable
+ * settings they contain are applied, the rest is left as it is.
+ */
 
-import { getShrinkedSettings as getShrinkedSettingsOnedriveFull } from "../pro/src/fsOnedriveFull";
+import cloneDeep from "lodash/cloneDeep";
+import isEqual from "lodash/isEqual";
+import QRCode from "qrcode";
+import { base64url } from "rfc4648";
+
 import {
   COMMAND_URI,
-  type QRExportType,
   type RemotelySavePluginSettings,
-  type UriParams,
+  type S3Config,
 } from "./baseTypes";
-import { getShrinkedSettings as getShrinkedSettingsOnedrive } from "./fsOnedrive";
+import { DEFAULT_SETTINGS, normalizeSettings } from "./settingsModel";
 
-export const exportQrCodeUri = async (
-  settings: RemotelySavePluginSettings,
-  currentVaultName: string,
-  pluginVersion: string,
-  exportFields: QRExportType
-) => {
-  let settings2: Partial<RemotelySavePluginSettings> = {};
+/** Settings copied to another device. Device-only state and debug options are not. */
+export const TRANSFERABLE_KEYS = [
+  "password",
+  "encryptionMethod",
+  "syncDirection",
+  "autoRunEveryMilliseconds",
+  "initRunAfterMilliseconds",
+  "syncOnSaveAfterMilliseconds",
+  "enableStatusBarInfo",
+  "conflictAction",
+  "protectModifyPercentage",
+  "deleteToWhere",
+  "concurrency",
+  "skipSizeLargerThan",
+  "ignorePaths",
+  "onlyAllowPaths",
+  "syncConfigDir",
+  "syncBookmarks",
+  "syncUnderscoreItems",
+] as const satisfies readonly (keyof RemotelySavePluginSettings)[];
 
-  if (exportFields === "basic_and_advanced") {
-    settings2 = cloneDeep(settings);
-    delete settings2.s3;
-    delete settings2.dropbox;
-    delete settings2.onedrive;
-    delete settings2.onedrivefull;
-    delete settings2.webdav;
-    delete settings2.webdis;
-    delete settings2.googledrive;
-    delete settings2.box;
-    delete settings2.pcloud;
-    delete settings2.yandexdisk;
-    delete settings2.koofr;
-    delete settings2.azureblobstorage;
-    delete settings2.pro;
-  } else if (exportFields === "s3") {
-    settings2 = { s3: cloneDeep(settings.s3) };
-  } else if (exportFields === "dropbox") {
-    settings2 = { dropbox: cloneDeep(settings.dropbox) };
-  } else if (exportFields === "onedrive") {
-    settings2 = { onedrive: getShrinkedSettingsOnedrive(settings.onedrive) };
-  } else if (exportFields === "onedrivefull") {
-    settings2 = {
-      onedrivefull: getShrinkedSettingsOnedriveFull(settings.onedrivefull),
-    };
-  } else if (exportFields === "webdav") {
-    settings2 = { webdav: cloneDeep(settings.webdav) };
-  } else if (exportFields === "webdis") {
-    settings2 = { webdis: cloneDeep(settings.webdis) };
-  } else if (exportFields === "googledrive") {
-    settings2 = { googledrive: cloneDeep(settings.googledrive) };
-  } else if (exportFields === "box") {
-    settings2 = { box: cloneDeep(settings.box) };
-  } else if (exportFields === "pcloud") {
-    settings2 = { pcloud: cloneDeep(settings.pcloud) };
-  } else if (exportFields === "yandexdisk") {
-    settings2 = { yandexdisk: cloneDeep(settings.yandexdisk) };
-  } else if (exportFields === "koofr") {
-    settings2 = { koofr: cloneDeep(settings.koofr) };
-  } else if (exportFields === "azureblobstorage") {
-    settings2 = { azureblobstorage: cloneDeep(settings.azureblobstorage) };
-  }
+/** S3 settings copied to another device. `bypassCorsLocally` depends on the app version, so it stays. */
+export const TRANSFERABLE_S3_KEYS = [
+  "s3Endpoint",
+  "s3Region",
+  "s3BucketName",
+  "s3AccessKeyID",
+  "s3SecretAccessKey",
+  "remotePrefix",
+  "forcePathStyle",
+  "useAccurateMTime",
+  "partsConcurrency",
+  "generateFolderObject",
+  "reverseProxyNoSignUrl",
+] as const satisfies readonly (keyof S3Config)[];
 
-  delete settings2.vaultRandomID;
-  const data = encodeURIComponent(JSON.stringify(settings2));
-  const vault = encodeURIComponent(currentVaultName);
-  const version = encodeURIComponent(pluginVersion);
-  const rawUri = `obsidian://${COMMAND_URI}?func=settings&version=${version}&vault=${vault}&data=${data}`;
-  // console.info(uri)
-  const imgUri = await QRCode.toDataURL(rawUri);
-  return {
-    rawUri,
-    imgUri,
-  };
-};
+export type TransferableKey = (typeof TRANSFERABLE_KEYS)[number];
+export type TransferableS3Key = (typeof TRANSFERABLE_S3_KEYS)[number];
 
-export interface ProcessQrCodeResultType {
-  status: "error" | "ok";
-  message: string;
-  result?: RemotelySavePluginSettings;
+const LINK_PREFIX = `obsidian://${COMMAND_URI}?`;
+
+type UnknownRecord = Record<string, unknown>;
+
+const isRecord = (x: unknown): x is UnknownRecord =>
+  typeof x === "object" && x !== null && !Array.isArray(x);
+
+/** What a settings link carries, after decoding. */
+export interface SettingsLinkContent {
+  /** 2 for current links; 1 for links made by older versions. */
+  version: 1 | 2;
+  /** Name of the vault the link was exported from, when known. */
+  fromVault?: string;
+  /** Decoded settings object, not yet validated. */
+  data: UnknownRecord;
 }
 
-/**
- * we also support directly parse the uri, instead of relying on web browser
- * @param input
- */
-export const parseUriByHand = (input: string) => {
-  if (!input.startsWith("obsidian://remotely-save?func=settings&")) {
-    throw Error(`not valid string`);
-  }
+export type ParseSettingsLinkResult =
+  | { status: "ok"; result: SettingsLinkContent }
+  | {
+      status: "error";
+      reason: "settings_link_error_notlink" | "settings_link_error_damaged";
+    };
 
-  const k = new URL(input);
-  const output = Object.fromEntries(k.searchParams);
-  return output;
+const encodePayload = (x: unknown) =>
+  base64url.stringify(new TextEncoder().encode(JSON.stringify(x)), {
+    pad: false,
+  });
+
+const decodePayload = (d: string): unknown =>
+  JSON.parse(new TextDecoder().decode(base64url.parse(d, { loose: true })));
+
+/**
+ * The transferable settings that differ from the defaults.
+ */
+export const getTransferableSettings = (
+  settings: RemotelySavePluginSettings
+): UnknownRecord => {
+  const out: UnknownRecord = {};
+  for (const key of TRANSFERABLE_KEYS) {
+    if (!isEqual(settings[key], DEFAULT_SETTINGS[key])) {
+      out[key] = cloneDeep(settings[key]);
+    }
+  }
+  const s3: UnknownRecord = {};
+  for (const key of TRANSFERABLE_S3_KEYS) {
+    if (!isEqual(settings.s3[key], DEFAULT_SETTINGS.s3[key])) {
+      s3[key] = settings.s3[key];
+    }
+  }
+  if (Object.keys(s3).length > 0) {
+    out.s3 = s3;
+  }
+  return out;
 };
 
-export const importQrCodeUri = (
-  inputParams: any,
+export const buildSettingsLink = (
+  settings: RemotelySavePluginSettings,
   currentVaultName: string
-): ProcessQrCodeResultType => {
-  const params = inputParams as UriParams;
-  if (
-    params.func === undefined ||
-    params.func !== "settings" ||
-    params.vault === undefined ||
-    params.data === undefined
-  ) {
-    return {
-      status: "error",
-      message: `the uri is not for exporting/importing settings: ${JSON.stringify(
-        inputParams
-      )}`,
-    };
-  }
+) => {
+  const params = [
+    "func=settings",
+    "v=2",
+    `from=${encodeURIComponent(currentVaultName)}`,
+    `d=${encodePayload(getTransferableSettings(settings))}`,
+  ];
+  return `${LINK_PREFIX}${params.join("&")}`;
+};
 
-  if (params.vault !== currentVaultName) {
-    return {
-      status: "error",
-      message: `the target vault is ${
-        params.vault
-      } but you are currently in ${currentVaultName}: ${JSON.stringify(
-        inputParams
-      )}`,
-    };
-  }
+/**
+ * Link and QR code (PNG data URL) for the current settings.
+ *
+ * Error correction level L keeps the code as sparse as possible: the code
+ * is read from a screen, where nothing is damaged, and fewer, larger modules
+ * are what a phone camera needs.
+ */
+export const exportSettingsLinkAndQrCode = async (
+  settings: RemotelySavePluginSettings,
+  currentVaultName: string
+) => {
+  const rawUri = buildSettingsLink(settings, currentVaultName);
+  const imgUri = await QRCode.toDataURL(rawUri, {
+    errorCorrectionLevel: "L",
+    margin: 4,
+    scale: 6,
+    color: { dark: "#000000", light: "#ffffff" },
+  });
+  return { rawUri, imgUri };
+};
 
-  let settings = {} as RemotelySavePluginSettings;
+/**
+ * Decode the parameters of a settings link, as Obsidian passes them to a
+ * protocol handler (already percent-decoded).
+ */
+export const parseSettingsLink = (
+  params: Record<string, string | undefined>
+): ParseSettingsLinkResult => {
+  if (params === undefined || params === null || params.func !== "settings") {
+    return { status: "error", reason: "settings_link_error_notlink" };
+  }
   try {
-    settings = JSON.parse(params.data);
+    if (typeof params.d === "string" && params.d !== "") {
+      const data = decodePayload(params.d);
+      if (!isRecord(data)) {
+        return { status: "error", reason: "settings_link_error_damaged" };
+      }
+      return {
+        status: "ok",
+        result: { version: 2, fromVault: params.from, data },
+      };
+    }
+    if (typeof params.data === "string" && params.data !== "") {
+      const data = JSON.parse(params.data);
+      if (!isRecord(data)) {
+        return { status: "error", reason: "settings_link_error_damaged" };
+      }
+      return {
+        status: "ok",
+        result: { version: 1, fromVault: params.vault, data },
+      };
+    }
   } catch (e) {
-    return {
-      status: "error",
-      message: `errors while parsing settings: ${JSON.stringify(inputParams)}`,
-    };
+    return { status: "error", reason: "settings_link_error_damaged" };
   }
-  return {
-    status: "ok",
-    message: "ok",
-    result: settings,
-  };
+  return { status: "error", reason: "settings_link_error_notlink" };
+};
+
+/**
+ * Same as parseSettingsLink(), for a link pasted as text.
+ */
+export const parseSettingsLinkText = (
+  input: string
+): ParseSettingsLinkResult => {
+  const text = input.trim();
+  if (!text.startsWith(LINK_PREFIX)) {
+    return { status: "error", reason: "settings_link_error_notlink" };
+  }
+  // URLSearchParams decodes "+" as a space; links never contain a literal "+":
+  // version 2 is base64url and version 1 was made with encodeURIComponent.
+  const params = Object.fromEntries(
+    new URLSearchParams(text.slice(LINK_PREFIX.length))
+  );
+  return parseSettingsLink(params);
+};
+
+/**
+ * The settings after applying an imported link. The current settings are
+ * not modified. Only transferable settings are taken from the link.
+ */
+export const applySettingsLink = (
+  current: RemotelySavePluginSettings,
+  link: SettingsLinkContent
+): RemotelySavePluginSettings => {
+  const next = cloneDeep(current) as unknown as UnknownRecord;
+  const nextS3 = next.s3 as UnknownRecord;
+  const data = link.data;
+  const dataS3 = isRecord(data.s3) ? data.s3 : {};
+
+  for (const key of TRANSFERABLE_KEYS) {
+    if (key in data) {
+      next[key] = cloneDeep(data[key]);
+    } else if (link.version === 2) {
+      next[key] = cloneDeep(DEFAULT_SETTINGS[key]);
+    }
+  }
+  for (const key of TRANSFERABLE_S3_KEYS) {
+    if (key in dataS3) {
+      nextS3[key] = dataS3[key];
+    } else if (link.version === 2) {
+      nextS3[key] = DEFAULT_SETTINGS.s3[key];
+    }
+  }
+  // Values from the link are validated like values from disk.
+  return normalizeSettings(next);
+};
+
+/**
+ * Transferable settings whose value differs between two settings objects,
+ * as "key" or "s3.key".
+ */
+export const listChangedTransferableSettings = (
+  before: RemotelySavePluginSettings,
+  after: RemotelySavePluginSettings
+) => {
+  const changed: string[] = [];
+  for (const key of TRANSFERABLE_S3_KEYS) {
+    if (!isEqual(before.s3[key], after.s3[key])) {
+      changed.push(`s3.${key}`);
+    }
+  }
+  for (const key of TRANSFERABLE_KEYS) {
+    if (!isEqual(before[key], after[key])) {
+      changed.push(key);
+    }
+  }
+  return changed;
 };

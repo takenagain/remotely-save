@@ -1,6 +1,5 @@
 import type { Vault } from "obsidian";
 
-import type { SyncPlanType } from "../pro/src/sync";
 import {
   DEFAULT_DEBUG_FOLDER,
   DEFAULT_PROFILER_RESULT_FILE_PREFIX,
@@ -13,12 +12,18 @@ import {
 import type { InternalDBs } from "./localdb";
 import { mkdirpInVault } from "./misc";
 
+/**
+ * A stored sync plan as read back from the local DB: one entry per path,
+ * plus a "/$@meta" entry. Only the `change` flag is used here.
+ */
+type StoredSyncPlan = Record<string, { change?: boolean }>;
+
 const getSubsetOfSyncPlan = (x: string, onlyChange: boolean) => {
   if (!onlyChange) {
     return x;
   }
-  const y: SyncPlanType = JSON.parse(x);
-  const z: SyncPlanType = Object.fromEntries(
+  const y: StoredSyncPlan = JSON.parse(x);
+  const z: StoredSyncPlan = Object.fromEntries(
     Object.entries(y).filter(([key, val]) => {
       if (key === "/$@meta") {
         return true;

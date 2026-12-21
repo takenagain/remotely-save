@@ -16,5 +16,6 @@
     "isolatedModules": true,
     "lib": ["dom", "es5", "scripthost", "es2015", "webworker"]
   },
-  "include": ["src/global.d.ts", "**/*.ts"]
+  // pro/ is not listed: the parts of it still bundled are checked through their imports.
+  "include": ["src/**/*.ts", "tests/**/*.ts"]
 }
