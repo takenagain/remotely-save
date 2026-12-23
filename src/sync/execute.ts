@@ -10,7 +10,8 @@ import {
   TRANSFER_BYTE_BUDGET,
 } from "./constants";
 import { comesInParts, openRemote } from "./content";
-import { SyncError, errorKind, errorMessage } from "./errors";
+import { errorKind, errorMessage } from "./errors";
+import { fileName } from "./names";
 import { BytePool, runPool } from "./pool";
 import { bytesEqual } from "./probe";
 import type {
@@ -45,8 +46,6 @@ export interface ExecuteOptions {
   prunedKeys: string[];
   /** A7: keys already adopted during the probes. */
   adoptedKeys?: Set<string>;
-  /** A2: remote bytes read by the probes, reused for remote loser copies. */
-  remoteBytes?: Map<string, ArrayBuffer>;
   signal?: AbortSignal;
   callbacks?: SyncCallbacks;
   /** Called whenever an operation or a part of a large file finishes (watchdog progress). */
@@ -117,8 +116,8 @@ export const remoteCopyName = (key: string, nowMs: number): string => {
     .replace(/\.\d+Z$/, "Z");
   const dot = name.lastIndexOf(".");
   return dot > 0
-    ? `${name.slice(0, dot)}.remote-${stamp}${name.slice(dot)}`
-    : `${name}.remote-${stamp}`;
+    ? fileName(name.slice(0, dot), `.remote-${stamp}${name.slice(dot)}`)
+    : fileName(name, `.remote-${stamp}`);
 };
 
 /** A2: up! rows that overwrite a remote version this device never synced. */
@@ -211,19 +210,28 @@ export const executePlan = async (
       isRemoteChangeError(e)
         ? new RuntimeSkipSignal("remote_changed_during_sync")
         : e;
+    let size = 0;
+    const onPart = (n: number) => {
+      size += n;
+      opts.onActivity?.();
+    };
     try {
-      const { content, meta } = await openRemote(remote, item.expectRemote!);
+      const { content, meta } = await openRemote(
+        remote,
+        item.expectRemote!,
+        onPart
+      );
       if (!(Symbol.asyncIterator in content)) {
-        return { bytes: content, content, meta, size: () => content.byteLength };
+        return {
+          bytes: content,
+          content,
+          meta,
+          size: () => content.byteLength,
+        };
       }
-      let size = 0;
       const parts = async function* () {
         try {
-          for await (const part of content) {
-            size += part.byteLength;
-            opts.onActivity?.();
-            yield part;
-          }
+          yield* content;
         } catch (e) {
           throw skipIfChanged(e);
         }
@@ -236,8 +244,7 @@ export const executePlan = async (
 
   /** A2: keep the remote loser in the local trash before overwriting it. */
   const keepRemoteLoser = async (item: PlanItem) => {
-    const content =
-      opts.remoteBytes?.get(item.key) ?? (await readRemote(item)).content;
+    const { content } = await readRemote(item);
     await local.trashBytes(remoteCopyName(item.key, clock.now()), content);
   };
 
@@ -311,11 +318,10 @@ export const executePlan = async (
     const mtimeMs = read.meta.clientMtimeMs ?? read.meta.lastModifiedMs;
     let after: LocalFile;
     if (identical) {
-      const s = await local.stat(key);
-      if (s === null || s.kind !== "file") {
-        throw new SyncError("local_io", `${key} is missing after comparing it`);
+      if (!sameLocal(await local.stat(key), item.expectLocal)) {
+        throw new RuntimeSkipSignal("local_changed_during_sync");
       }
-      after = s.file;
+      after = item.expectLocal!;
     } else {
       // A1: temp file, re-check, move the old version aside, rename into place.
       try {
@@ -382,7 +388,9 @@ export const executePlan = async (
   /** How much of a file an operation holds in memory at once. */
   const bytesInMemory = (item: PlanItem) => {
     const { expectLocal, expectRemote, group } = item;
-    return group === "G2" && comesInParts(remote, expectRemote!)
+    return group === "G2" &&
+      local.appends &&
+      comesInParts(remote, expectRemote!)
       ? PART_BYTES
       : Math.max(expectLocal?.size ?? 0, expectRemote?.storedSize ?? 0);
   };
@@ -396,6 +404,10 @@ export const executePlan = async (
       async (item) => {
         const size = bytesInMemory(item);
         await budget?.acquire(size);
+        if (shouldStop()) {
+          budget?.release(size);
+          return;
+        }
         try {
           await OPS[item.action]!(item);
           succeeded(item);

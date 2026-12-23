@@ -901,6 +901,7 @@ function asFolderKey(k: string): string {
 }
 
 export class MemLocal implements LocalStore {
+  readonly appends = true;
   readonly name: string;
   readonly clock: FakeClock;
   readonly recorder: Recorder;

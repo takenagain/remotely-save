@@ -10,6 +10,7 @@
 import type { DataAdapter, DataWriteOptions, Vault } from "obsidian";
 import { TEMP_FILE_MAX_AGE_MS, TEMP_FILE_PATTERN } from "../constants";
 import { SyncError } from "../errors";
+import { fileName } from "../names";
 import { runPool } from "../pool";
 import type {
   DeleteDestination,
@@ -178,16 +179,26 @@ export class ObsidianLocalStore implements LocalStore {
     const adapter = this.adapter as unknown as MobileAdapter;
     try {
       const path = adapter.getFullPath(folder === "" ? "/" : folder);
+      const seen = new Set<string>();
       for (const e of await adapter.fs.readdir(path)) {
-        const stat = {
+        if (
+          e.type !== "file" ||
+          ![e.size, e.mtime, e.ctime].every(Number.isFinite)
+        ) {
+          continue;
+        }
+        const name = vaultName(e.name);
+        const key = folder === "" ? name : `${folder}/${name}`;
+        if (seen.has(key)) {
+          stats.delete(key); // two files on the disk have one name in Obsidian
+          continue;
+        }
+        seen.add(key);
+        stats.set(key, {
           size: e.size,
           mtime: Math.round(e.mtime),
           ctime: Math.round(e.ctime),
-        };
-        if (e.type === "file" && Object.values(stat).every(Number.isFinite)) {
-          const name = vaultName(e.name);
-          stats.set(folder === "" ? name : `${folder}/${name}`, stat);
-        }
+        });
       }
     } catch (e) {
       // not available in this version of Obsidian
@@ -285,6 +296,11 @@ export class ObsidianLocalStore implements LocalStore {
     this.knownFolders.add(folder);
   }
 
+  /** Obsidian appends bytes since 1.12.3. */
+  get appends(): boolean {
+    return typeof this.adapter.appendBinary === "function";
+  }
+
   /** Writes a new file, one part after the other when the content comes in parts. */
   private async create(
     path: string,
@@ -295,12 +311,11 @@ export class ObsidianLocalStore implements LocalStore {
       await this.start(path, content, options);
       return;
     }
-    // Obsidian appends bytes since 1.12.3.
-    const canAppend = typeof this.adapter.appendBinary === "function";
+    const { appends } = this;
     const parts: ArrayBuffer[] = [];
     let size = 0;
     for await (const part of content) {
-      if (!canAppend) {
+      if (!appends) {
         parts.push(part);
       } else if (size === 0) {
         await this.start(path, part, options);
@@ -309,7 +324,7 @@ export class ObsidianLocalStore implements LocalStore {
       }
       size += part.byteLength;
     }
-    if (!canAppend) {
+    if (!appends) {
       await this.start(path, await new Blob(parts).arrayBuffer(), options);
     }
     if ((await this.adapter.stat(path))?.size !== size) {
@@ -355,7 +370,7 @@ export class ObsidianLocalStore implements LocalStore {
     }
   ): Promise<LocalFile> {
     const folder = parentOf(key);
-    const tmpName = `.${baseName(key)}.rs-tmp-${randomSuffix()}`;
+    const tmpName = fileName(`.${baseName(key)}`, `.rs-tmp-${randomSuffix()}`);
     const tmp = folder === "" ? tmpName : `${folder}/${tmpName}`;
     const options: DataWriteOptions = { mtime: opts.mtimeMs };
     if (opts.ctimeMs !== undefined) {
@@ -412,24 +427,43 @@ export class ObsidianLocalStore implements LocalStore {
     await this.adapter.trashLocal(key);
   }
 
+  private get stagingFolder() {
+    return `${this.ownFolder}/trash-staging`;
+  }
+
   /**
    * A2: the bytes are staged in this plugin's own folder (never synced, A12) and then moved to
-   * the selected trash, so they keep `fileName` there.
+   * the selected trash, so they keep `name` there. Each copy has a folder of its own, because
+   * two files of the same name can be staged at the same time.
    */
-  async trashBytes(fileName: string, content: FileContent): Promise<void> {
-    const path = `${this.ownFolder}/trash-staging/${fileName}`;
-    await this.create(path, content);
-    await this.trash(path);
+  async trashBytes(name: string, content: FileContent): Promise<void> {
+    const folder = `${this.stagingFolder}/${randomSuffix()}`;
+    try {
+      await this.create(`${folder}/${name}`, content);
+      await this.trash(`${folder}/${name}`);
+    } finally {
+      await this.removeStaged(folder);
+    }
+  }
+
+  private async removeStaged(folder: string) {
+    this.knownFolders.delete(folder);
+    try {
+      await this.adapter.rmdir(folder, true);
+    } catch (e) {
+      // it was never made
+    }
   }
 
   /**
    * A1: leftover temp files older than an hour are deleted. Obsidian runs every adapter call
    * through one queue, so a walk of a large vault takes seconds to minutes: instead of a walk
    * of its own, the cleanup happens in the next list() of this run, which walks and stats every
-   * file anyway. Errors are ignored.
+   * file anyway. Errors are ignored. Copies for the trash that a run could not finish go now.
    */
   async removeStaleTempFiles(): Promise<void> {
     this.removeStaleOnList = true;
+    await this.removeStaged(this.stagingFolder);
   }
 
   async removeFolderIfEmpty(folderKey: string): Promise<boolean> {

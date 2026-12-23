@@ -89,6 +89,8 @@ export const needsEquality = (s: KeyState): boolean => {
 export const fallbackToken = (storedSize: number, lastModifiedMs: number) =>
   `size:${storedSize};lm:${lastModifiedMs}`;
 
+export const isFallbackToken = (token: string) => token.startsWith("size:");
+
 /**
  * No history for the current identity. Since AMENDMENTS-1 A8 this is informational: first-sync
  * behaviour is decided per key (no base record means rows N1 to N4).

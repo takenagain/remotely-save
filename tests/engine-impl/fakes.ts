@@ -84,6 +84,7 @@ export class MemLocal implements LocalStore {
   /** A1 fault: called between the temp write and the rename (target may change here). */
   onBeforeRename?: (key: string) => void;
   calls: Calls = {};
+  appends = true;
   ignoreMtimeOnWrite = false;
   hidden = new Set<string>();
   failOps = new Set<string>();

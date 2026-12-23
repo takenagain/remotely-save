@@ -1,5 +1,6 @@
 import { strict as assert } from "assert";
 import { ObsidianLocalStore } from "../../src/sync/adapters/obsidianLocal";
+import { remoteCopyName } from "../../src/sync/execute";
 
 /**
  * A minimal in-memory DataAdapter with Obsidian's path conventions (vault-relative, no leading
@@ -53,6 +54,9 @@ class FakeAdapter {
     if (folder !== "" && !this.folders.has(folder)) {
       throw new Error(`ENOENT: ${path}`);
     }
+    if (Buffer.byteLength(path.slice(path.lastIndexOf("/") + 1)) > 255) {
+      throw new Error(`ENAMETOOLONG: ${path}`);
+    }
     this.contents.set(path, bytes);
     this.files.set(path, { size: bytes.byteLength, mtime, ctime: mtime });
   }
@@ -87,11 +91,37 @@ class FakeAdapter {
     this.put(path, Buffer.concat([before, Buffer.from(data)]), options?.mtime);
   };
 
+  /** Like Obsidian: a name that is taken in the trash gets a number. */
   async trashLocal(path: string) {
-    await this.rename(path, `.trash/${path.slice(path.lastIndexOf("/") + 1)}`);
+    const [, stem, ext] = /([^/]*?)(\.[^./]*)?$/.exec(path)!;
+    let to = `.trash/${stem}${ext ?? ""}`;
+    for (let n = 2; this.files.has(to); n++) {
+      to = `.trash/${stem} ${n}${ext ?? ""}`;
+    }
+    await this.rename(path, to);
+  }
+
+  async rmdir(path: string, recursive: boolean) {
+    assert.equal(recursive, true);
+    if (!this.folders.has(path)) {
+      throw new Error(`ENOENT: ${path}`);
+    }
+    for (const f of [...this.files.keys()]) {
+      if (f.startsWith(`${path}/`)) {
+        this.files.delete(f);
+      }
+    }
+    for (const f of [...this.folders]) {
+      if (`${f}/`.startsWith(`${path}/`)) {
+        this.folders.delete(f);
+      }
+    }
   }
 
   async rename(from: string, to: string) {
+    if (!this.files.has(from)) {
+      throw new Error(`ENOENT: ${from}`);
+    }
     this.files.set(to, this.files.get(from)!);
     this.contents.set(to, this.contents.get(from)!);
     this.files.delete(from);
@@ -188,7 +218,10 @@ describe("Engine impl: Obsidian local store", () => {
     assert.deepEqual(a.removed, ["notes/.b.md.rs-tmp-old0000001"]);
     const keys = listing.files.map((f) => f.key);
     assert.ok(!keys.includes("notes/.b.md.rs-tmp-old0000001"));
-    assert.ok(keys.includes("notes/.c.md.rs-tmp-new0000001"), "a fresh temp file stays");
+    assert.ok(
+      keys.includes("notes/.c.md.rs-tmp-new0000001"),
+      "a fresh temp file stays"
+    );
     assert.ok(keys.includes("notes/deep/c.md"));
   });
 
@@ -325,6 +358,63 @@ describe("Engine impl: Obsidian local store", () => {
     });
   });
 
+  it("writes a file whose name is as long as names can be", async () => {
+    const a = new FakeAdapter();
+    const store = makeStore(a);
+    const long = `${"\u65e5".repeat(83)}.md`; // 252 bytes
+    await store.write(long, content("x"), { mtimeMs: 5 });
+    assert.ok(a.files.has(long));
+    const copy = remoteCopyName(`notes/${long}`, Date.UTC(2026, 11, 23));
+    await store.trashBytes(copy, content("y"));
+    assert.ok(a.files.has(`.trash/${copy}`));
+    assert.match(copy, /^\u65e5+\.remote-20261223T000000Z\.md$/);
+  });
+
+  describe("copies for the trash", () => {
+    const trashed = (a: FakeAdapter) =>
+      [...a.files.keys()]
+        .filter((k) => k.startsWith(".trash/"))
+        .map((k) => Buffer.from(a.contents.get(k)!).toString())
+        .sort();
+    const left = (a: FakeAdapter) =>
+      [...a.files.keys(), ...a.folders].filter((k) =>
+        k.includes("trash-staging/")
+      );
+
+    it("of two files with the same name are both kept", async () => {
+      const a = new FakeAdapter();
+      const store = makeStore(a);
+      await Promise.all([
+        store.trashBytes("index.md", content("from docs")),
+        store.trashBytes("index.md", content("from note")),
+      ]);
+      assert.deepEqual(trashed(a), ["from docs", "from note"]);
+      assert.deepEqual(left(a), []);
+    });
+
+    it("leave nothing behind when they fail or the app is closed", async () => {
+      const a = new FakeAdapter();
+      const store = makeStore(a);
+      const broken = async function* () {
+        yield content("first part");
+        throw new Error("connection lost");
+      };
+      await assert.rejects(
+        store.trashBytes("big.pdf", broken()),
+        /connection lost/
+      );
+      assert.deepEqual(left(a), []);
+      a.addFile(
+        ".obsidian/plugins/remotely-save/trash-staging/x/old.pdf",
+        5,
+        1
+      );
+      await store.removeStaleTempFiles();
+      assert.deepEqual(left(a), []);
+      assert.deepEqual(trashed(a), []);
+    });
+  });
+
   describe("listing a mobile vault", () => {
     const fill = <T extends FakeAdapter>(a: T): T => {
       const now = 1_766_000_000_000;
@@ -367,6 +457,28 @@ describe("Engine impl: Obsidian local store", () => {
             ? { name: e.name, type: e.type }
             : e;
       assert.deepEqual(await mobileStore(a).list(), await expected());
+    });
+
+    it("asks for both files whose names are the same for Obsidian", async () => {
+      const twins = <T extends FakeAdapter>(a: T): T => {
+        fill(a).addFile("food/photo\u00a07.webp", 999, 1_766_000_009_999);
+        return a;
+      };
+      const a = twins(new FakeMobileAdapter());
+      const b = twins(new FakeAdapter());
+      assert.deepEqual(await mobileStore(a).list(), await makeStore(b).list());
+    });
+
+    it("asks for a file without a time in its folder entry", async () => {
+      const older = <T extends FakeAdapter>(a: T): T => {
+        fill(a).files.get("food/photo 7.webp")!.ctime = 1_700_000_000_000;
+        return a;
+      };
+      const a = older(new FakeMobileAdapter());
+      a.distort = (e) =>
+        e.name === "photo 7.webp" ? { ...e, mtime: null } : e;
+      const b = older(new FakeAdapter());
+      assert.deepEqual(await mobileStore(a).list(), await makeStore(b).list());
     });
 
     it("works without the internal file system", async () => {

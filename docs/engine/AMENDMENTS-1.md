@@ -23,8 +23,8 @@ changes between steps 4 and 5) must lose nothing.
 ## A2. Remote losers get a local copy [2]
 Before an `up!` that overwrites a remote version this device never synced (bidirectional N4 or
 B5 when the local side wins, push B5), save the remote bytes to the local trash under a name
-that says where they came from (for example `<name>.remote-<timestamp>.<ext>`). Use the bytes the
-equality probe already read; otherwise GET them. If that GET fails, skip the upload this run.
+that says where they came from (for example `<name>.remote-<timestamp>.<ext>`). GET them for it, also
+when an equality probe has read them before (A17). If that GET fails, skip the upload this run.
 Remove the bucket-versioning capability check (RS7) and its warning: B2 buckets are always
 versioned, so the check carries no information. P4 ("only ListObjectsV2 per run") then holds
 without an exception. Invariant I1 must not count bucket history as a recoverable copy.
@@ -141,7 +141,14 @@ bytes of memory for each byte of a file.
   `PART_BYTES = 8 MiB`. It asks for one range at a time (`Range`, with `If-Match` on the listed
   token), checks `Content-Range`, decrypts the part on its own (the rclone format has a tag every
   64 KiB) and hands it on. The local store appends it to the temporary file of A1. The run compares
-  the size at the end and replaces the file only then. Equality probes compare in the same way.
+  the size at the end and replaces the file only then. The copies of A2 come in the same way.
+  Every part counts as progress for the watchdog of A11.
+- **Where parts do not work, a file is read at once** and counts with its full size in the byte
+  budget: when the listing has no ETag (nothing would show that two parts are of one version), and
+  after the first answer without a `Content-Range`. Before Obsidian 1.12.3, which brought
+  `appendBinary`, the parts of a file are joined in memory; it counts with its full size there too.
+- **Equality probes** compare the remote parts with the local file, which is read at once, because
+  Obsidian has no call to read a part of a file. Nothing they have read stays in memory.
 - **A smaller byte budget in the mobile app**: 24 MiB instead of 64 MiB. On an iPad-like host, eight
   files of 40 to 100 MB took 8.7 s with it and 8.6 s with 32 MiB.
 - **A damaged answer is asked for once more.** When a file or a part cannot be decrypted, it is

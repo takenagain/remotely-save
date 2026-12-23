@@ -37,7 +37,8 @@ export class CipherRclone {
   private lastId = 0;
   private readonly waiting = new Map<number, WaitingCall>();
   private ready?: Promise<CipherAnswer>;
-  private closed = false;
+  /** Why no answers will come any more. */
+  private broken?: string;
 
   constructor(
     private readonly password: string,
@@ -54,15 +55,14 @@ export class CipherRclone {
       }
     };
     worker.onerror = (event) =>
-      this.failWaiting(`the cipher worker failed: ${event.message}`);
+      this.stop(`the cipher worker failed: ${event.message}`);
     worker.onmessageerror = () =>
-      this.failWaiting("the cipher worker sent an unreadable answer");
+      this.stop("the cipher worker sent an unreadable answer");
   }
 
   close() {
-    this.closed = true;
     this.worker.terminate();
-    this.failWaiting("the cipher is closed");
+    this.stop("the cipher is closed");
   }
 
   async encryptName(name: string): Promise<string> {
@@ -90,7 +90,12 @@ export class CipherRclone {
     transfer: Transferable[] = []
   ): Promise<CipherAnswer> {
     this.ready ??= this.post({ action: "prepare", password: this.password });
-    await this.ready;
+    try {
+      await this.ready;
+    } catch (e) {
+      this.ready = undefined; // the next call tries again
+      throw e;
+    }
     return await this.post(request, transfer);
   }
 
@@ -99,8 +104,8 @@ export class CipherRclone {
     transfer: Transferable[] = []
   ): Promise<CipherAnswer> {
     return new Promise((resolve, reject) => {
-      if (this.closed) {
-        throw new Error("the cipher is closed");
+      if (this.broken !== undefined) {
+        throw new Error(this.broken);
       }
       const id = ++this.lastId;
       this.worker.postMessage({ ...request, id }, transfer);
@@ -108,7 +113,9 @@ export class CipherRclone {
     });
   }
 
-  private failWaiting(message: string) {
+  /** Fails the calls that wait and all later ones. */
+  private stop(message: string) {
+    this.broken = message;
     const calls = [...this.waiting.values()];
     this.waiting.clear();
     for (const call of calls) {

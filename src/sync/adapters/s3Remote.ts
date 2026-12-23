@@ -25,7 +25,12 @@ import { add, decryptedSize } from "@fyears/rclone-crypt";
 import * as mime from "mime-types";
 import { DEFAULT_CONTENT_TYPE, type S3Config } from "../../baseTypes";
 import { isSpecialFolderNameToSkip } from "../../misc";
-import { fallbackToken, normalizeEtag, sameToken } from "../classify";
+import {
+  fallbackToken,
+  isFallbackToken,
+  normalizeEtag,
+  sameToken,
+} from "../classify";
 import { MARKER_CHECK_NAME, PART_BYTES } from "../constants";
 import { SyncError } from "../errors";
 import { canonicalIdentity, canonicalPrefix, markerKey } from "../identity";
@@ -89,8 +94,6 @@ const tokenOf = (
   etag === undefined || normalizeEtag(etag) === ""
     ? fallbackToken(storedSize, lastModifiedMs)
     : normalizeEtag(etag);
-
-const isFallbackToken = (token: string) => token.startsWith("size:");
 
 /**
  * Client mtime from user metadata (DESIGN.md 4.4): a decimal number; values >= 1e12 are
@@ -680,15 +683,17 @@ export class S3RemoteStore implements RemoteStore {
       );
     }
     const ranged = range !== undefined && sent !== null;
-    if (
-      ranged &&
-      (Number(sent[1]) !== range.start ||
-        stored.byteLength !==
-          Math.min(range.length, meta.storedSize - range.start))
-    ) {
+    const complete = ranged
+      ? Number(sent[1]) === range.start &&
+        stored.byteLength ===
+          Math.min(range.length, meta.storedSize - range.start)
+      : rsp.ContentLength === undefined ||
+        rsp.ContentEncoding !== undefined || // the length before it was unpacked
+        stored.byteLength === rsp.ContentLength;
+    if (!complete) {
       throw new SyncError(
         "network",
-        `GET ${key}: the answer is not the requested part`
+        `GET ${key}: the answer is incomplete or another part`
       );
     }
     return { meta, stored, ranged };
@@ -744,10 +749,8 @@ export class S3RemoteStore implements RemoteStore {
     return { bytes, meta };
   }
 
-  async readParts(
-    key: string,
-    opts: { expectToken?: string } = {}
-  ): Promise<RemotePartsResult> {
+  /** Missing as soon as an answer has shown that parts do not work with this server. */
+  readParts?: RemoteStore["readParts"] = async (key, opts = {}) => {
     // The cipher takes complete files only. So each request also covers the 32 bytes before its
     // blocks, and they are replaced by a header whose nonce is counted on to the first block.
     const lead = this.encrypted ? CRYPT_HEADER : 0;
@@ -756,14 +759,31 @@ export class S3RemoteStore implements RemoteStore {
       : PART_BYTES;
     const length = lead + step;
     const begin = await this.get(key, opts.expectToken, { start: 0, length });
-    const { meta, ranged } = begin;
+    const { meta } = begin;
+    if (!begin.ranged) {
+      // The whole file, or a part that does not say so: only a new request can tell.
+      this.readParts = undefined;
+      const whole = await this.read(key, { expectToken: meta.token });
+      const once = async function* () {
+        yield whole.bytes;
+      };
+      return { meta: whole.meta, parts: once() };
+    }
     let first: ArrayBuffer | undefined = begin.stored;
     let header: Uint8Array;
+    const fetchFrom = async (start: number) => {
+      const got = await this.get(key, meta.token, { start, length });
+      if (!got.ranged) {
+        throw new SyncError(
+          "network",
+          `GET ${key}: not every answer is a part`
+        );
+      }
+      return got.stored;
+    };
     const read = (part: number) =>
       this.getPlain(key, async () => {
-        const start = part * step;
-        const stored =
-          first ?? (await this.get(key, meta.token, { start, length })).stored;
+        const stored = first ?? (await fetchFrom(part * step));
         first = undefined;
         if (part === 0) {
           header = new Uint8Array(stored.slice(0, lead));
@@ -776,16 +796,12 @@ export class S3RemoteStore implements RemoteStore {
       });
     const parts = async function* () {
       yield await read(0);
-      for (
-        let part = 1;
-        ranged && part * step + lead < meta.storedSize;
-        part++
-      ) {
+      for (let part = 1; part * step + lead < meta.storedSize; part++) {
         yield await read(part);
       }
     };
     return { meta, parts: parts() };
-  }
+  };
 
   async write(
     key: string,

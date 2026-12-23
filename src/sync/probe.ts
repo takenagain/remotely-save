@@ -102,7 +102,7 @@ interface ProbeContext {
   local: LocalStore;
   remote: RemoteStore;
   bytes: BytePool;
-  remoteBytes?: Map<string, ArrayBuffer>;
+  opts: RunProbesOptions;
 }
 
 const probeOne = async (
@@ -175,19 +175,20 @@ const probeOne = async (
     const size = Math.max(L.size, R.storedSize);
     await c.bytes.acquire(size);
     try {
-      const { content, meta } = await openRemote(c.remote, R);
+      if (c.opts.signal?.aborted) {
+        return res;
+      }
+      const { content, meta } = await openRemote(c.remote, R, () =>
+        c.opts.onActivity?.()
+      );
       if (res.clientMtimeMs === undefined && meta.clientMtimeMs !== undefined) {
         res.clientMtimeMs = meta.clientMtimeMs;
       }
       const localBytes = await c.local.read(req.key);
-      if (Symbol.asyncIterator in content) {
-        res.equal = await partsEqual(localBytes, content);
-      } else {
-        res.equal = bytesEqual(localBytes, content);
-        if (!res.equal && content.byteLength <= BYTE_COMPARE_MAX) {
-          c.remoteBytes?.set(req.key, content); // A2: reused for the remote loser copy
-        }
-      }
+      res.equal =
+        Symbol.asyncIterator in content
+          ? await partsEqual(localBytes, content)
+          : bytesEqual(localBytes, content);
       res.equalBy = "bytes";
     } catch (e) {
       const k = errorKind(e);
@@ -214,10 +215,8 @@ export interface RunProbesOptions {
   adopt?: (state: KeyState, result: ProbeResult) => Promise<void>;
   /** Default TRANSFER_BYTE_BUDGET. */
   transferByteBudget?: number;
-  /** A2: remote bytes read by a byte comparison that found a difference. */
-  remoteBytes?: Map<string, ArrayBuffer>;
-  /** Called after each probe (watchdog progress). */
-  onProbeDone?: () => void;
+  /** Called after each probe and each part of a comparison (watchdog progress). */
+  onActivity?: () => void;
 }
 
 /** Runs the probes, 16 at a time. Never throws: errors are in the results. */
@@ -233,7 +232,7 @@ export const runProbes = async (
     local: ports.local,
     remote: ports.remote,
     bytes: new BytePool(opts.transferByteBudget ?? TRANSFER_BYTE_BUDGET),
-    remoteBytes: opts.remoteBytes,
+    opts,
   };
   await runPool(
     requests,
@@ -252,7 +251,7 @@ export const runProbes = async (
           // the plan still adopts the key in G0
         }
       }
-      opts.onProbeDone?.();
+      opts.onActivity?.();
     },
     () => opts.signal?.aborted === true
   );

@@ -886,7 +886,8 @@ Mapped rather than dropped: legacy `syncDirection` values (M8) and `conflictActi
   about 3,625 HEADs, roughly a minute on a phone, and Class B transactions on B2. GETs only for
   quick-check misses.
 - **Memory**: the byte budget bounds what is in flight, and downloads over 8 MiB come in parts, so
-  their size does not matter (A17). Uploads hold the whole file, as plain text and as cipher text.
+  their size does not matter (A17 lists the exceptions). Uploads hold the whole file, as plain text
+  and as cipher text.
   A single upload over about 150 MB may still exhaust iPad memory. Owners of such files should set
   `skipSizeLargerThan` on mobile devices.
 - **History**: about 1 MB in IndexedDB. Base writes go one per operation, and G0 is one batch.

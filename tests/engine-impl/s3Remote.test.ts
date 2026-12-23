@@ -357,15 +357,21 @@ describe("Engine impl: S3 adapter", () => {
     ) =>
       mockClient((name, input) => {
         assert.equal(name, "GetObjectCommand");
-        const range = /^bytes=(\d+)-(\d+)$/.exec(input.Range)!;
-        const start = Number(range[1]);
-        const end = Math.min(Number(range[2]) + 1, stored.byteLength);
+        const range = /^bytes=(\d+)-(\d+)$/.exec(input.Range ?? "");
+        const start = Number(range?.[1] ?? 0);
+        const end = Math.min(
+          Number(range?.[2] ?? Number.POSITIVE_INFINITY) + 1,
+          stored.byteLength
+        );
         const body = stored.slice(start, end);
         return change(
           {
             ETag: etag,
             ContentLength: body.byteLength,
-            ContentRange: `bytes ${start}-${end - 1}/${stored.byteLength}`,
+            ContentRange:
+              range === null
+                ? undefined
+                : `bytes ${start}-${end - 1}/${stored.byteLength}`,
             LastModified: new Date(1_700_000_000_000),
             Metadata: { mtime: "1702732800" },
             Body: { transformToByteArray: async () => body },
@@ -402,7 +408,7 @@ describe("Engine impl: S3 adapter", () => {
           new Uint8Array(24).fill(255)
         );
         const client = bucketWith(stored);
-        const r = await storeOn(client).readParts("a.pdf", {
+        const r = await storeOn(client).readParts!("a.pdf", {
           expectToken: "e",
         });
         assert.equal(r.meta.storedSize, stored.byteLength);
@@ -420,7 +426,7 @@ describe("Engine impl: S3 adapter", () => {
     it("come in parts without encryption too", async () => {
       const plain = randomBytes(20 * MIB);
       const client = bucketWith(plain);
-      const r = await storeOn(client, "").readParts("a.pdf");
+      const r = await storeOn(client, "").readParts!("a.pdf");
       const parts = await collect(r.parts);
       assert.deepEqual(
         parts.map((p) => p.byteLength / MIB),
@@ -430,21 +436,36 @@ describe("Engine impl: S3 adapter", () => {
       assert.equal(client.sent[2].input.IfMatch, etag, "one version only");
     });
 
-    it("a server that ignores the range sends the whole object at once", async () => {
-      const plain = randomBytes(9 * MIB);
-      const stored = await library.encryptData(plain, undefined);
-      const client = mockClient(() => ({
-        ETag: etag,
-        ContentLength: stored.byteLength,
-        LastModified: new Date(1_700_000_000_000),
-        Body: { transformToByteArray: async () => stored.slice() },
-      }));
-      const r = await storeOn(client).readParts("a.pdf");
-      const parts = await collect(r.parts);
-      assert.equal(client.sent.length, 1);
-      assert.equal(r.meta.plainSize, plain.byteLength);
-      assert.ok(Buffer.concat(parts).equals(plain));
-    });
+    for (const [what, answer] of [
+      [
+        "ignores the range",
+        (rsp: any, stored: Uint8Array) => ({
+          ...rsp,
+          ContentLength: stored.byteLength,
+          ContentRange: undefined,
+          Body: { transformToByteArray: async () => stored.slice() },
+        }),
+      ],
+      [
+        "does not tell which part it sends",
+        (rsp: any) => ({ ...rsp, ContentRange: undefined }),
+      ],
+    ] as const) {
+      it(`a server that ${what} is asked for whole files from then on`, async () => {
+        const plain = randomBytes(20 * MIB);
+        const stored = await library.encryptData(plain, undefined);
+        const client = bucketWith(stored, (rsp) => answer(rsp, stored));
+        const store = storeOn(client);
+        const r = await store.readParts!("a.pdf");
+        assert.ok(Buffer.concat(await collect(r.parts)).equals(plain));
+        assert.equal(r.meta.storedSize, stored.byteLength);
+        assert.equal(r.meta.plainSize, plain.byteLength);
+        assert.equal(client.sent.length, 2);
+        assert.equal(client.sent[1].input.Range, undefined);
+        assert.equal(client.sent[1].input.IfMatch, etag, "the same version");
+        assert.equal(store.readParts, undefined);
+      });
+    }
 
     it("an object that changes between two parts is a remote change", async () => {
       const client = bucketWith(
@@ -458,25 +479,53 @@ describe("Engine impl: S3 adapter", () => {
           return rsp;
         }
       );
-      const r = await storeOn(client).readParts("a.pdf");
+      const r = await storeOn(client).readParts!("a.pdf");
       await assert.rejects(
         collect(r.parts),
         (e: any) => e.syncErrorKind === "precondition"
       );
     });
 
-    it("an incomplete part is an error, not a shorter file", async () => {
-      const client = bucketWith(
-        randomBytes(9 * MIB),
-        (rsp, start) =>
-          start === 0
-            ? rsp
-            : {
-                ...rsp,
-                Body: { transformToByteArray: async () => new Uint8Array(5) },
-              }
+    it("a part of another version is refused by a server without If-Match too", async () => {
+      const client = bucketWith(randomBytes(9 * MIB), (rsp, start) =>
+        start === 0 ? rsp : { ...rsp, ETag: '"other"' }
       );
-      const r = await storeOn(client, "").readParts("a.pdf");
+      const r = await storeOn(client, "").readParts!("a.pdf");
+      await assert.rejects(
+        collect(r.parts),
+        (e: any) => e.syncErrorKind === "precondition"
+      );
+    });
+
+    it("the whole object in place of a later part is an error, not content", async () => {
+      const plain = randomBytes(20 * MIB);
+      const client = bucketWith(plain, (rsp, start) =>
+        start === 0
+          ? rsp
+          : {
+              ...rsp,
+              ContentLength: plain.byteLength,
+              ContentRange: undefined,
+              Body: { transformToByteArray: async () => plain.slice() },
+            }
+      );
+      const r = await storeOn(client, "").readParts!("a.pdf");
+      await assert.rejects(
+        collect(r.parts),
+        (e: any) => e.syncErrorKind === "network"
+      );
+    });
+
+    it("an incomplete part is an error, not a shorter file", async () => {
+      const client = bucketWith(randomBytes(9 * MIB), (rsp, start) =>
+        start === 0
+          ? rsp
+          : {
+              ...rsp,
+              Body: { transformToByteArray: async () => new Uint8Array(5) },
+            }
+      );
+      const r = await storeOn(client, "").readParts!("a.pdf");
       await assert.rejects(
         collect(r.parts),
         (e: any) => e.syncErrorKind === "network"
@@ -492,7 +541,7 @@ describe("Engine impl: S3 adapter", () => {
               ContentRange: `bytes 0-${8 * MIB - 1}/${24 * MIB}`,
             }
       );
-      const r = await storeOn(client, "").readParts("a.pdf");
+      const r = await storeOn(client, "").readParts!("a.pdf");
       await assert.rejects(
         collect(r.parts),
         (e: any) => e.syncErrorKind === "network"
@@ -529,16 +578,19 @@ describe("Engine impl: S3 adapter", () => {
         const plain = randomBytes(20 * MIB);
         const stored = await library.encryptData(plain, undefined);
         const client = bucketWith(stored, damaged(from, 1, at));
-        const r = await storeOn(client).readParts("a.pdf");
+        const r = await storeOn(client).readParts!("a.pdf");
         assert.ok(Buffer.concat(await collect(r.parts)).equals(plain));
         assert.equal(client.sent.length, 4, "three parts and one repeated");
       });
     }
 
     it("a part that never decrypts is a crypto error after the second try", async () => {
-      const stored = await library.encryptData(randomBytes(20 * MIB), undefined);
+      const stored = await library.encryptData(
+        randomBytes(20 * MIB),
+        undefined
+      );
       const client = bucketWith(stored, damaged(1, Number.POSITIVE_INFINITY));
-      const r = await storeOn(client).readParts("a.pdf");
+      const r = await storeOn(client).readParts!("a.pdf");
       await assert.rejects(
         collect(r.parts),
         (e: any) => e.syncErrorKind === "crypto"
@@ -563,6 +615,27 @@ describe("Engine impl: S3 adapter", () => {
           },
         }
       ),
+    });
+
+    it("a whole file that arrives incomplete is an error, not a shorter file", async () => {
+      const client = bucketWith(randomBytes(70_000), (rsp) => ({
+        ...rsp,
+        Body: { transformToByteArray: async () => new Uint8Array(65_536) },
+      }));
+      await assert.rejects(
+        storeOn(client, "").read("a.pdf"),
+        (e: any) => e.syncErrorKind === "network"
+      );
+    });
+
+    it("the size of a compressed answer is not the size of the file", async () => {
+      const client = bucketWith(randomBytes(70_000), (rsp) => ({
+        ...rsp,
+        ContentEncoding: "gzip",
+        ContentLength: 5,
+      }));
+      const { bytes } = await storeOn(client, "").read("a.pdf");
+      assert.equal(bytes.byteLength, 70_000);
     });
 
     it("content that arrives as one buffer is not copied", async () => {

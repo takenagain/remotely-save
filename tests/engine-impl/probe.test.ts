@@ -46,19 +46,15 @@ describe("Engine impl: probes (A7, A13, A15)", () => {
     local.put("a.md", "abcd", 1_700_000_000_123);
     remote.put("a.md", "abce", 1_700_000_000_456);
     const keys = await statesOf(local, remote);
-    const remoteBytes = new Map<string, ArrayBuffer>();
     const p = await runProbes(
       selectProbes(keys, "bidirectional", true, "keep_newer"),
       keys,
       {
         local,
         remote,
-      },
-      { remoteBytes }
+      }
     );
     assert.deepEqual([p["a.md"].equal, p["a.md"].equalBy], [false, "bytes"]);
-    // A2: the remote bytes are kept for the loser copy.
-    assert.equal(remoteBytes.has("a.md"), true);
   });
 
   it("A7: the adopt callback runs for each key proven equal", async () => {

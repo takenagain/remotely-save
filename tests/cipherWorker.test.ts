@@ -1,9 +1,8 @@
 /// <reference lib="es2021.weakref" />
 import { strict as assert } from "assert";
-import { setFlagsFromString } from "v8";
-import { runInNewContext } from "vm";
 import { Cipher } from "@fyears/rclone-crypt";
 import { CipherRclone } from "../src/encryptRClone";
+import { collectGarbage } from "./memory";
 
 const PASSWORD = "fake password";
 const WORKER_FILE = require.resolve("../src/encryptRClone.worker");
@@ -80,15 +79,6 @@ const bytesOf = (length: number) => {
     b[i] = (i * 31 + (i >> 8)) & 0xff;
   }
   return b.buffer as ArrayBuffer;
-};
-
-const collectGarbage = async () => {
-  setFlagsFromString("--expose-gc");
-  const gc = runInNewContext("gc") as () => void;
-  for (let i = 0; i < 3; i++) {
-    await new Promise((r) => setTimeout(r, 5));
-    gc();
-  }
 };
 
 /** Fails instead of waiting for ever. */
@@ -190,5 +180,31 @@ describe("Cipher worker", () => {
     await assert.rejects(soon(call), /closed/);
     assert.ok(worker.terminated);
     await assert.rejects(soon(c.encryptName("b")), /closed/);
+  });
+
+  it("prepares again when that failed the first time", async () => {
+    const { worker, c } = start();
+    const post = worker.postMessage.bind(worker);
+    let failures = 1;
+    worker.postMessage = (data: any, transfer?: any[]) => {
+      if (data.action === "prepare" && failures-- > 0) {
+        setImmediate(() =>
+          worker.onmessage!({ data: { id: data.id, error: "out of memory" } })
+        );
+        return;
+      }
+      post(data, transfer);
+    };
+    await assert.rejects(soon(c.encryptName("a.md")), /out of memory/);
+    assert.notEqual(await soon(c.encryptName("a.md")), "");
+    c.close();
+  });
+
+  it("tells of a worker that broke before the first call", async () => {
+    const { worker, c } = start();
+    worker.silent = true;
+    worker.onerror!({ message: "script failed to load" });
+    await assert.rejects(soon(c.encryptName("a.md")), /script failed to load/);
+    c.close();
   });
 });

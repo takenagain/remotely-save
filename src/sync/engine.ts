@@ -392,12 +392,10 @@ const runLocked = async (
   // Probes. A7: a real run adopts every key proven equal at once.
   phase("probing");
   const adoptedKeys = new Set<string>();
-  const remoteBytes = new Map<string, ArrayBuffer>();
   const probes = await runProbes(requests, keys, ports, {
     signal,
     transferByteBudget: options.transferByteBudget,
-    remoteBytes,
-    onProbeDone: touch,
+    onActivity: touch,
     adopt: real
       ? async (s, r) => {
           await history.apply(ctx.vaultId, [
@@ -523,7 +521,6 @@ const runLocked = async (
     conditionalWrites: caps.conditionalWrites,
     prunedKeys,
     adoptedKeys,
-    remoteBytes,
     signal,
     callbacks,
     onActivity: touch,

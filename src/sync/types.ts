@@ -386,6 +386,8 @@ export interface LocalStore {
   /** null when nothing exists at the path. Must agree with list() for unchanged files. */
   stat(key: string): Promise<LocalStatResult | null>;
   read(key: string): Promise<ArrayBuffer>;
+  /** True when write() puts one part of a content after the other on the disk. */
+  readonly appends: boolean;
   /**
    * Creates parent folders. Returns the stat after writing.
    * AMENDMENTS-1 A1: never writes the target in place. The bytes go to a hidden temp file in the
