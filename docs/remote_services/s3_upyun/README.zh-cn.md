@@ -13,12 +13,10 @@
 
 1. 注册，新建对象存储。
 2. 参考官网文档 <https://help.upyun.com/knowledge-base/aws-s3%e5%85%bc%e5%ae%b9/>，创建操作员然后创建 S3 访问凭证。
-3. 在 Remotely Save 设置以下：
+3. 在 Remotely Save 设置的“S3 connection”部分设置以下内容：
    - 服务地址（Endpoint）：`s3.api.upyun.com` **一定是这个域名**
    - 区域（Region）：`us-east-1`
-   - Acccess Key ID：您获取到的访问凭证的 AccessKey
-   - Secret Access Key：您获取到的访问凭证的 SecretAccessKey
    - 存储桶（Bucket）的名字：您创建的“服务名”
-   - 是否生成文件夹 Object：不生成（默认） **一定要选择不生成**
-4. 可以在插件设置里，加上密码。
+   - S3 key：点击“Add S3 key…”，在对话框中把访问凭证的 AccessKey 填入“Key ID”，把 SecretAccessKey 填入“Secret access key”。“Name”可以保留默认值，也可以自己填写（只能使用小写字母、数字和连字符）。点击“Save”。
+4. 可以在插件设置的“Sync”部分，在“Encryption password”一项中设置加密密码。
 5. 同步。

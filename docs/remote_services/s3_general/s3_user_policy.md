@@ -66,7 +66,7 @@ Using the principle of least privilege is crucial for security when allowing a t
 1. When creating the user, select "Attach policy directly" and select the policy created.
 1. Edit the recent created user and go to "Security Credentials" tab to create your access key.
 1. Create an Access Key. If asked for a "use case", select "other"
-1. Use the credentials in the plugin settings. (NEVER share these credentials)
+1. Enter the access key ID and the secret access key in the plugin settings, as one **S3 key** (click **Add S3 key…** in the **S3 connection** section). (NEVER share these credentials)
 
 > PS. The bucket doesn't need to have a policy, only the user.
 

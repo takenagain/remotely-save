@@ -1,19 +1,68 @@
-## Bonus: Import And Export Not-Oauth2 Plugin Settings By QR Code
+# Export and import settings
 
-It's often verbose / inconvenient to input not-oauth2 credentials on mobile. (On different desktop computers, it's trivial to copy and paste `data.json` across different devices.)
+Export the S3 connection and the sync settings from one device, then import them on another device. This saves typing the S3 key and the encryption password on a phone.
 
-So this plugin has a helper function to export those settings as a QR code, then you could use mobile device's camera to import the settings.
+**Warning: the link and the QR code contain your S3 key (the key ID and the secret access key) and your encryption password, in readable form.** They are not encrypted. Anyone who has the link or the QR code can read them, and can read and change your synced notes. Treat them like a password:
 
-Attention:
+- Never share or publish them.
+- Do not keep screenshots of the QR code.
+- Clear the clipboard after you copy the link, and delete any other copy after use.
 
-1. Oauth2 - related information is omitted. It means that Dropbox, OneDrive login credentials are NOT included in the QR Code.
-2. Please, NEVER share the QR Code to others. It's as equivalent to the login credentials.
+## What is copied
 
-Steps:
+Copied:
 
-1. Configure the plugin settings on one device, and make sure the sync functions work. (E.g, you could sync notes using S3 credentials.)
-2. Open plugin settings page. Then scroll down the page, until the section "Import and Export Settings". Click the button "Get QR Code". A new modal should show up and you should see a QR code.
-3. On a second device, make sure the vault name is the same as the first device's.
-4. On that second device, use its camera app, or any apps that support scanning QR codes, to scan the QR code from the first device. (On latest iOS, the system's built in camera app should work. On Android, at least one open source app [Binary Eye](https://github.com/markusfisch/BinaryEye) is tested to be working.)
-5. A link / url / address should be identified in the scan-QR-code app, and you could follow the instruction in the app, and then you should be redirected to open the Obsidian app.
-6. And finally, there should be a new notice in the Obsidian app saying the settings are successfully imported. Otherwise please check the error message in the notice.
+- S3 connection: Endpoint, Region, Bucket name, S3 key, remote path prefix, S3 URL style, and S3 reverse proxy URL without signing.
+- Encryption password and encryption method.
+- Sync mode, auto run, run on startup, and sync on save.
+- The status bar setting shown on desktop.
+- Conflicts and safety: conflict action, mass-change guard, deletion destination, and concurrency.
+- What to sync: the large file limit, ignore paths, hidden folders to sync, and the config folder setting.
+
+Not copied: every other setting stays on the device, for example debug options and the mobile status bar setting.
+
+A setting that has its default value is not in the link. The receiving device sets such a setting back to its default. So after an import, the copied settings match the exporting device.
+
+## Export
+
+1. Open the settings of Remotely Save. Click the **Export or import settings** icon (an arrow pointing out of a box) in the title row at the top.
+2. In the **Export** part, click **Show QR code** to show the QR code. Or click **Copy link** to copy the link to the clipboard.
+
+If a secret cannot be read from the keychain, the export stops and shows a notice. Nothing is exported in that case.
+
+## Import on another device
+
+Use one of these two ways.
+
+Scan the QR code:
+
+1. On the other device, scan the QR code with the camera app, or with any app that reads QR codes.
+2. Follow the prompt to open Obsidian. Remotely Save shows the import dialog.
+
+Paste the link:
+
+1. On the first device, click **Copy link**.
+2. On the other device, open the settings of Remotely Save and click the **Export or import settings** icon in the title row at the top.
+3. Paste the link into the field under **Import**, then click **Import**. Or click **Import from clipboard**.
+
+## Review and confirm
+
+Before anything changes, the import dialog "Import settings?" shows:
+
+- The name of the vault the link was exported from.
+- A warning if this vault has a different name. Import only if you meant to copy the settings to this vault.
+- The settings that will change. If nothing changes, the **Import** button is disabled.
+
+Click **Import** to apply the settings, or **Go Back** to cancel. After the import, Remotely Save shows a notice that the settings are imported.
+
+If this device already has notes, set **Sync mode** to **Pull** for the first sync. A bidirectional first sync can overwrite newer copies on your other devices.
+
+## Where the key and the password are stored
+
+The imported S3 key and encryption password are stored in the keychain of the receiving device (Obsidian's keychain). If that keychain is not available, they stay in the plugin's data file on that device.
+
+## Errors
+
+- "This is not a Remotely Save settings link.": the link was not made by this plugin.
+- "This settings link is damaged and cannot be read. Export it again.": copy or scan the link again, or export it again.
+- "Paste a settings link first.": the field is empty.

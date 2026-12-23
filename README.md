@@ -1,22 +1,95 @@
 # Remotely Save (S3-only fork)
 
-This is a personal fork of [Remotely Save](https://github.com/remotely-save/remotely-save), the
-unofficial sync plugin for Obsidian by fyears and contributors. The upstream project is released
-under the Apache License 2.0; this fork keeps that licence and the upstream attribution (see
-[License](#license)).
-
-How this fork differs from upstream:
-
-- **S3 only.** Amazon S3 and S3-compatible storage (Backblaze B2, Cloudflare R2, MinIO, ...). The
-  other remote services are removed.
-- **No PRO features and no accounts.** The source-available `pro/` part of upstream is removed,
-  with its features (smart conflict merging, extra services) and its account sign-in.
-- **Its own sync engine.** A clean-room, three-way sync engine written from the requirements and
-  design in [docs/engine](./docs/engine/). It does not use upstream's sync algorithm or its
-  history records.
+An Obsidian plugin that syncs a vault with your own S3-compatible storage: Amazon S3, Backblaze B2,
+Cloudflare R2, MinIO and others. It can encrypt everything before it leaves your device, and it is
+free, with no accounts and no paid features.
 
 **This is NOT the [official sync service](https://obsidian.md/sync) provided by Obsidian.**
 **Always back up your vault before using this plugin.**
+
+## A different project, not a continuation
+
+This repository started as a copy of
+[Remotely Save](https://github.com/remotely-save/remotely-save) by fyears and contributors, at
+version 0.5.25. It is not the next version of that plugin, and it is not affiliated with it or
+endorsed by its authors. It follows a different philosophy:
+
+| | Upstream Remotely Save | This fork |
+| --- | --- | --- |
+| Goal | Connect to many storage services | Do one thing: sync with S3-compatible storage |
+| Price | Free version and paid PRO features | Everything is free |
+| Accounts | Account sign-in for PRO | None. The plugin talks to your storage and to nothing else |
+| Source | `src/` is Apache 2.0, `pro/` is source-available only (PolyForm Strict) | Everything is Apache 2.0 |
+| Sync engine | Part of `pro/` | Our own, written from scratch |
+| Secrets | In the plugin's settings file | In Obsidian's keychain |
+| Encryption | RClone Crypt or OpenSSL | RClone Crypt only |
+
+### The PRO code is gone
+
+Upstream keeps part of its code, including the sync engine, in a folder named `pro/`. That code can
+be read, but its license does not allow changing it or passing it on. We removed that folder and
+everything that depended on it: the account sign-in, the paid features, and the storage services
+other than S3.
+
+### Our own sync engine
+
+A sync plugin without its engine does not sync, so we wrote a new one from scratch. We first wrote
+down the [requirements](./docs/engine/REQUIREMENTS.md), then the
+[design](./docs/engine/DESIGN.md) with its [amendments](./docs/engine/AMENDMENTS-1.md), then the
+code in [`src/sync`](./src/sync/), without looking at the engine it replaces. The design document
+lists the sources that were used.
+
+It is simpler on purpose: three modes, one table that decides what happens to a file, one history
+per device, and a few checks that stop a sync before it can do damage. It is released under the same
+Apache License 2.0 as the open source part of upstream.
+
+### Which one should you use?
+
+Use [upstream](https://github.com/remotely-save/remotely-save) if you need Dropbox, OneDrive, Google
+Drive, WebDAV or another service, or automatic merging of conflicts. Use this fork if you have S3
+storage and want something small that you can read, change and share without restrictions.
+
+Both plugins have the id `remotely-save`, so a vault can only have one of them installed.
+
+## Installation
+
+You need Obsidian 1.11.4 or newer, on every device.
+
+- **With [BRAT](https://github.com/TfTHacker/obsidian42-brat)**: add the beta plugin
+  `takenagain/remotely-save`.
+- **By hand**: download `main.js`, `manifest.json` and `styles.css` from the
+  [latest release](https://github.com/takenagain/remotely-save/releases/latest) into
+  `.obsidian/plugins/remotely-save/` in your vault, then enable the plugin.
+
+**Coming from upstream?** Do a last sync on every device with the old version first. A bucket that
+is not encrypted, or encrypted with RClone Crypt, is used as it is: nothing is uploaded again. A
+bucket encrypted with the old OpenSSL method cannot be read. For that one, choose a new remote path
+prefix and sync again from a device that has all your files.
+
+## Set-up
+
+1. Create a bucket and a key for it: [Backblaze B2](./docs/remote_services/s3_backblaze_b2/README.md),
+   [Cloudflare R2](./docs/remote_services/s3_cloudflare_r2/README.md),
+   [MinIO](./docs/remote_services/s3_minio/README.md),
+   [Storj](./docs/remote_services/s3_storj_io/README.md), or a
+   [policy and user](./docs/remote_services/s3_general/s3_user_policy.md) on Amazon S3.
+2. In the plugin settings, enter the endpoint, the region and the bucket name.
+3. Click **Add S3 key…** and enter the key ID and the secret access key. They are kept together as
+   one secret in Obsidian's keychain.
+4. Optional, but do it before the first sync: set an **Encryption password**. Nobody can recover it
+   for you.
+5. Click the **Check connectivity** icon (a plug) at the top of the settings.
+6. Sync with the ribbon icon or the command "start sync".
+
+To keep several vaults in one bucket, give each one its own **Remote path prefix**, for example
+`vault/`.
+
+To set up another device, use the **Export or import settings** icon next to the connectivity check.
+It copies the settings, the key and the password with a link or a QR code: see
+[Export and import settings](./docs/import_export_some_settings.md).
+
+To read what a setting does, hover over the "?" next to it, or tap it. The list **Ignore paths**
+checks each pattern while you type, and shows how many files on this device it covers and which ones.
 
 ## What the sync engine does
 
@@ -24,7 +97,7 @@ How this fork differs from upstream:
   never delete anything.
 - **History per device and per remote**: each device remembers, for each file, what it last
   synced with this exact bucket, prefix and encryption. Changing any of these, or resetting the
-  sync history, makes the next sync a *first sync*.
+  sync history, makes the next sync a *first sync*. A new S3 key does not.
 - **First sync never deletes.** Files that are equal on both sides are adopted without any
   transfer. Where a file differs and has no history, the bucket's version is kept and this
   device's version goes to the trash.
@@ -33,44 +106,35 @@ How this fork differs from upstream:
   trash before it is overwritten.
 - **Safety stops**: a mass-change guard (default 10%) stops a sync that would overwrite or delete
   too many files; a manual sync then offers to run once anyway. A sync also stops, without
-  override, when one side looks empty or mostly missing although it synced before.
+  override, when one side looks empty or mostly missing although it synced before, and when an
+  entry in **Ignore paths** is not a valid regular expression.
 - **Deletions** on this device go to the system trash or Obsidian's `.trash` folder, as set.
-- **Encryption**: RClone Crypt format only. An unencrypted marker object next to the prefix (for
-  prefix `vault/` the object `vault.remotely-save.json`) records the encryption, so a wrong or
-  missing password stops the sync instead of corrupting the bucket. The legacy OpenSSL format is
-  not supported.
+- **Encryption**: the RClone Crypt format. An unencrypted marker object next to the prefix (for
+  prefix `vault/` the object `vault.remotely-save.json`) records that the remote is encrypted and
+  how, so a wrong or missing password stops the sync instead of corrupting the bucket.
 - **Never synced**: this plugin's own folder (settings, device id, code), workspace files,
-  `.git`, `node_modules`, OS junk and, unless enabled, the config folder.
-
-## Usage
-
-- Tutorials: [Backblaze B2](./docs/remote_services/s3_backblaze_b2/README.md),
-  [Cloudflare R2](./docs/remote_services/s3_cloudflare_r2/README.md),
-  [MinIO](./docs/remote_services/s3_minio/README.md). For AWS S3, create a
-  [policy and user](./docs/remote_services/s3_general/s3_user_policy.md).
-- Enter the endpoint, region, bucket, access key ID and secret access key in the plugin settings.
-  Set a remote prefix (for example `vault/`) to keep several vaults in one bucket.
-- Optionally set a password for end-to-end encryption, before the first sync.
-- Sync with the ribbon icon or the "start sync" command. "start sync (dry run only)" plans
-  without changing anything; export the plan with the "export sync plans" commands.
-- Automatic syncs: every N minutes, once after start-up, and after saving a file. They only run
-  while Obsidian is open, and they report problems in the status bar only.
-- "reset sync history" forgets this device's history; the next sync is a first sync.
+  `.git`, `node_modules`, system files such as `.DS_Store` and, unless enabled, the config folder
+  and other hidden folders.
+- **Automatic syncs**: every few minutes, once after start-up, and after saving a file. They only
+  run while Obsidian is open, and they report problems in the status bar only.
+- **Dry run**: "start sync (dry run only)" plans without changing anything. Export the plan with the
+  "export sync plans" commands.
 
 ## Limitations
 
 - **Cloud storage costs money.** Listing, uploads, downloads and storage may all be billed.
-- **Protect `data.json`.** It holds your S3 keys and password. Do not share it or commit it.
-- **Large files on mobile.** Whole files are held in memory; set "skip large files" on phones and
+- **Your secrets are as safe as your device.** The S3 key and the password are kept in Obsidian's
+  keychain, not in the plugin's settings file, and they are never synced. Other installed plugins
+  can read that keychain, so only install plugins that you trust. A settings link or QR code
+  contains both secrets in readable form: treat it like a password.
+- **Large files on mobile.** Whole files are held in memory; set "Skip large files" on phones and
   tablets if your vault has files of a hundred megabytes or more.
-
-## Settings links
-
-Settings (except device-only ones) can be copied to another device with a link or QR code. See
-[here](./docs/import_export_some_settings.md).
 
 ## License
 
-The code is released under the Apache License, version 2.0. See [LICENSE](./LICENSE) and
-[src/LICENSE](./src/LICENSE). Remotely Save is copyright its upstream authors; the changes in this
-fork are released under the same licence.
+Everything in this repository is released under the
+[Apache License, version 2.0](./src/LICENSE): you may use, change and share it, also commercially,
+under the terms of that license.
+
+Remotely Save is copyright its upstream authors, whose work this fork builds on. The changes and the
+new sync engine are copyright the authors of this fork.

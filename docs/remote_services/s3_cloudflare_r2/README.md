@@ -12,16 +12,17 @@
    ![](./s3_cloudflare_r2_create_bucket.png)
 4. Create an Access Key with "Object Read & Write" permission, and add specify to your created bucket. During the creation, you will also get the auto-generated secret key, and the endpoint address.
    ![](./s3_cloudflare_r2_create_api_token.png)
-5. In remotely-save setting page, input the address / bucket / access key / secret key. **Region being set to `us-east-1` is sufficient.** Enable "Bypass CORS", because usually that's what you want.
+5. In the Remotely Save settings, in the **S3 connection** section:
 
-   Click "check connectivity". (If you encounter an issue and sure the info are correct, please upgrade remotely-save to **version >= 0.3.29** and try again.)
+   - Set **Endpoint** to the endpoint address from step 4.
+   - Set **Region** to `us-east-1`. This is sufficient.
+   - Set **Bucket name** to your bucket.
+   - Click **Add S3 key…** in the **S3 key** row. In the dialog, set **Key ID** to the access key and **Secret access key** to the secret key from step 4. Keep the suggested **Name**, or enter your own (lowercase letters, digits and dashes). Click **Save**.
 
-   ![](./s3_cloudflare_r2_rs_settings.png)
+   Then click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab.
 
 6. Sync!
 
-## And Issue Related To "Check Connectivity"
+## If The Connectivity Check Fails
 
-If you encounter an issue and sure the info are correct, please upgrade remotely-save to **version >= 0.3.29** and try again.
-
-Cloudflare doesn't allow `HeadBucket` for access keys with "Object Read & Write". So it may be possible that checking connectivity is not ok but actual syncing is ok. New version >= 0.3.29 of the plugin fix this problem by using `ListObjects` instead of `HeadBucket`.
+The check lists the objects in the bucket. If it fails and the values are correct, check that the **Endpoint** does not contain the bucket name. The plugin shows a hint for this case.

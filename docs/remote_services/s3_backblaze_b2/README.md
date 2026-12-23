@@ -32,22 +32,19 @@ https://www.backblaze.com/cloud-storage
 
 8. Save `keyID` and `applicationKey` — they will be used later.
 
-9. Go to Remotely Save settings in Obsidian and:
+9. Go to Remotely Save settings in Obsidian. In the **S3 connection** section:
 
-   - Choose `S3 or compatibile` in **Remote Service**:
-   - Copy `Endpoint` from Backblaze (see 3. above) to `Endpoint` in Remotely Save
-   - From `endpoint` take `region` (eg. `us-east-005`) and paste it in `endpoint` in Remotely Save
-   - Copy `keyID` (see 7. above) to `Access Key ID` in Remotely Save
-   - Copy `applicationKey` (see 7. above) to `Secret Access Key` in Remotely Save
-   - Copy `bucketname` (see 4. above) to `Bucket Name` in Remotely Save
-     ![](./s3_backblaze_b2-7-copy_paste.png)
+   - Set **Endpoint** to the `Endpoint` from Backblaze (see 4. above).
+   - Set **Region** to the region in the endpoint, for example `us-east-005`. It is the part between `s3.` and `.backblazeb2.com`.
+   - Set **Bucket name** to the `bucketname` from Backblaze (see 5. above).
+   - Click **Add S3 key…** in the **S3 key** row. In the dialog, set **Key ID** to the `keyID` (see 8. above) and **Secret access key** to the `applicationKey` (see 8. above). Keep the suggested **Name**, or enter your own, for example `backblaze` (lowercase letters, digits and dashes). Click **Save**.
 
-10. **Enable Bypass CORS**:
-    ![](./s3_backblaze_b2-8-cors.png)
+10. Click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab, to see if you can connect to the B2 bucket.
 
-11. Click **Check** in _Check Connectivity_ to see if you can connect to B2 bucket:
-    ![](./s3_backblaze_b2-9-check_connectionpng.png)
-
-12. Sync!
+11. Sync!
 
     ![](./s3_backblaze_b2-10-sync.png)
+
+## Note
+
+Remotely Save has no Bypass CORS setting. It sends its requests through Obsidian, so you do not need to set CORS rules on the bucket.
