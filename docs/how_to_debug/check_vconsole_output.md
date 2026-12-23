@@ -10,7 +10,7 @@ You should disable auto sync to avoid any unexpected running.
 
 ## Set The Output Level To Debug
 
-Go to the plugin settings, scroll down to the section "Debug" -> "alter console log level", and change it from "info" to "debug".
+Go to the plugin settings, open "Debug tools" in the section "Advanced", and change "Notice level" from "info" to "debug".
 
 ## Use "Obsidian vConsole"
 

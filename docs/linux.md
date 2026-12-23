@@ -2,7 +2,7 @@
 
 ## Background
 
-For example, when we are authorizing OneDrive, we have to jump back to Obsidian automatically using `obsidian://`.
+For example, a settings link (see [Export and import settings](./import_export_some_settings.md)) starts with `obsidian://` and has to open Obsidian.
 
 ## Short Desc From Official Obsidian Doc
 
