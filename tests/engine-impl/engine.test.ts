@@ -1,6 +1,10 @@
 import { strict as assert } from "assert";
 import { runSync } from "../../src/sync/engine";
-import type { SyncPhase, SyncProgress } from "../../src/sync/types";
+import type {
+  SyncPhase,
+  SyncProgress,
+  SyncRunOptions,
+} from "../../src/sync/types";
 import {
   FakeClock,
   MemRemote,
@@ -13,11 +17,11 @@ import {
 const sync = (
   d: ReturnType<typeof makeDevice>,
   mode: "bidirectional" | "pull" | "push" = "bidirectional",
-  extra: { dryRun?: boolean; includePlanInResult?: boolean } = {}
+  extra: Partial<SyncRunOptions> = {}
 ) =>
   runSync(d.ports, defaultSettings({ syncDirection: mode }), ctx(), {
-    dryRun: extra.dryRun ?? false,
-    includePlanInResult: extra.includePlanInResult,
+    dryRun: false,
+    ...extra,
   });
 
 describe("Engine impl: runSync end to end", () => {
@@ -306,6 +310,25 @@ describe("Engine impl: runSync end to end", () => {
     assert.equal(A.history.base().get("a.md")!.local.size, 2);
   });
 
+  it("asks for the state of a local file only when the write itself does not tell", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    const B = makeDevice(clock, remote);
+    A.local.put("a.md", "v1");
+    A.local.put("b.md", "v1");
+    await sync(A);
+    await sync(B);
+    assert.equal(B.local.files.size, 2);
+    assert.equal(B.local.calls.stat ?? 0, 0, "new files: write() checks");
+    clock.advance(5000);
+    A.local.put("a.md", "v2 longer");
+    await sync(A);
+    await sync(B);
+    assert.equal(B.local.text("a.md"), "v2 longer");
+    assert.equal(B.local.calls.stat, 1, "one check before the comparison");
+  });
+
   it("listing errors abort before any change; concurrent runs are rejected", async () => {
     const clock = new FakeClock();
     const remote = new MemRemote(clock);
@@ -522,6 +545,146 @@ describe("Engine impl: runSync end to end", () => {
     const r = await sync(A);
     assert.equal(r.status, "ok");
     assert.deepEqual(A.history.metas.get("v1")!.skipStreaks, {});
+  });
+
+  describe("files over 8 MiB", () => {
+    const big = (letter: string) => letter.repeat(20 * 1024 * 1024);
+    const twoDevices = async () => {
+      const clock = new FakeClock();
+      const remote = new MemRemote(clock);
+      const A = makeDevice(clock, remote);
+      const B = makeDevice(clock, remote);
+      A.local.put("big.pdf", big("a"));
+      A.local.put("a.md", "small");
+      await sync(A);
+      await sync(B);
+      clock.advance(5000);
+      return { clock, remote, A, B };
+    };
+
+    it("are downloaded in parts", async () => {
+      const { remote, A, B } = await twoDevices();
+      assert.equal(B.local.text("big.pdf"), big("a"));
+      assert.equal(remote.calls.readParts, 1);
+      assert.equal(remote.calls.read, 1, "the small file");
+      assert.equal(B.history.base().get("big.pdf")!.local.size, 20 << 20);
+      A.local.put("big.pdf", big("b"));
+      await sync(A);
+      const r = await sync(B);
+      assert.equal(r.countsByAction.download_overwrite, 1);
+      assert.equal(B.local.text("big.pdf"), big("b"));
+      const again = await sync(B, "bidirectional", {
+        includePlanInResult: true,
+      });
+      assert.ok(again.plan!.items.every((x) => x.action === "noop"));
+    });
+
+    it("that change between two parts are left for the next run", async () => {
+      const { remote, A, B } = await twoDevices();
+      A.local.put("big.pdf", big("b"));
+      await sync(A);
+      remote.onBeforePart = () => {
+        remote.onBeforePart = undefined;
+        remote.put("big.pdf", big("c"));
+      };
+      const r = await sync(B);
+      assert.deepEqual(
+        r.runtimeSkips.map((x) => x.reason),
+        ["remote_changed_during_sync"]
+      );
+      assert.equal(B.local.text("big.pdf"), big("a"));
+      await sync(B);
+      assert.equal(B.local.text("big.pdf"), big("c"));
+    });
+
+    it("are compared in parts when only the times differ", async () => {
+      const { clock, remote, B } = await twoDevices();
+      const C = makeDevice(clock, remote);
+      C.local.put("big.pdf", big("a"), clock.now() + 60_000);
+      const D = makeDevice(clock, remote);
+      D.local.put("big.pdf", `${big("a").slice(1)}b`, clock.now() + 60_000);
+      const reads = remote.calls.read;
+      const same = await sync(C);
+      assert.equal(same.countsByAction.adopt, 1);
+      const other = await sync(D);
+      assert.equal(other.countsByAction.download_overwrite, 1);
+      assert.equal(D.local.text("big.pdf"), big("a"));
+      assert.equal(remote.calls.read, reads! + 2, "the small file, twice");
+      assert.equal(B.local.files.size, 2);
+    });
+
+    it("go to the trash in parts when the local version wins", async () => {
+      const { clock, remote, A, B } = await twoDevices();
+      A.local.put("big.pdf", big("b"));
+      await sync(A);
+      clock.advance(5000);
+      B.local.put("big.pdf", big("c"));
+      const reads = remote.calls.read;
+      await sync(B);
+      assert.equal(remote.text("big.pdf"), big("c"));
+      assert.equal(dec(B.local.trashedCopies[0].bytes), big("b"));
+      assert.equal(remote.calls.read, reads);
+    });
+
+    for (const [what, budget, most] of [
+      ["the usual budget", undefined, 5],
+      ["a budget of two parts", 16 << 20, 2],
+    ] as const) {
+      it(`are downloaded at the same time as far as ${what} allows`, async () => {
+        const clock = new FakeClock();
+        const remote = new MemRemote(clock);
+        const A = makeDevice(clock, remote);
+        for (const n of [1, 2, 3, 4, 5]) {
+          A.local.put(`${n}.pdf`, "x".repeat(9 << 20));
+        }
+        await sync(A);
+        let open = 0;
+        let highest = 0;
+        const readParts = remote.readParts.bind(remote);
+        remote.readParts = async (key, opts) => {
+          const { meta, parts } = await readParts(key, opts);
+          const counted = async function* () {
+            highest = Math.max(highest, ++open);
+            await new Promise((r) => setTimeout(r, 5));
+            yield* parts;
+            open--;
+          };
+          return { meta, parts: counted() };
+        };
+        const B = makeDevice(clock, remote);
+        await sync(B, "bidirectional", { transferByteBudget: budget });
+        assert.equal(B.local.files.size, 5);
+        assert.equal(highest, most);
+      });
+    }
+
+    it("A11: every part counts as progress", async () => {
+      const { clock, remote, A, B } = await twoDevices();
+      A.local.put("big.pdf", big("b"));
+      await sync(A);
+      const realSetInterval = globalThis.setInterval;
+      (globalThis as any).setInterval = (fn: () => void) =>
+        realSetInterval(fn, 1);
+      // Three parts, each four minutes after the other: longer than the limit in total.
+      const slow = remote.readParts.bind(remote);
+      remote.readParts = async (key, opts) => {
+        const { meta, parts } = await slow(key, opts);
+        const delayed = async function* () {
+          for await (const p of parts) {
+            clock.advance(240_000);
+            await new Promise((r) => setTimeout(r, 10));
+            yield p;
+          }
+        };
+        return { meta, parts: delayed() };
+      };
+      try {
+        assert.equal((await sync(B)).status, "ok");
+      } finally {
+        globalThis.setInterval = realSetInterval;
+      }
+      assert.equal(B.local.text("big.pdf"), big("b"));
+    });
   });
 
   it("A11: a run without progress for 5 minutes is stopped and the lock released", async () => {

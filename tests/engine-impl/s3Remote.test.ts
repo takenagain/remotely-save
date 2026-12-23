@@ -1,5 +1,6 @@
 import { strict as assert } from "assert";
-import { encryptedSize } from "@fyears/rclone-crypt";
+import { randomBytes } from "crypto";
+import { Cipher, encryptedSize } from "@fyears/rclone-crypt";
 import {
   S3RemoteStore,
   type S3RemoteCipher,
@@ -16,7 +17,11 @@ const cfg = (prefix = "vault/"): S3Config => ({
   remotePrefix: prefix,
 });
 
-/** Reversible fake cipher: names reversed, content bytes + 1. */
+/** Takes over a buffer as the real cipher does: the caller's copy is empty afterwards. */
+const takeOver = (c: ArrayBuffer) =>
+  new Uint8Array(structuredClone(c, { transfer: [c] }));
+
+/** Reversible fake cipher: names wrapped in E(), content bytes + 1. */
 const stubCipher = (): S3RemoteCipher & { closed: boolean } => ({
   closed: false,
   _encryptName: async (n) => `E(${n})`,
@@ -26,8 +31,8 @@ const stubCipher = (): S3RemoteCipher & { closed: boolean } => ({
     }
     return n.slice(2, -1);
   },
-  _encryptContent: async (c) => new Uint8Array(c).map((x) => x + 1).buffer,
-  _decryptContent: async (c) => new Uint8Array(c).map((x) => x - 1).buffer,
+  _encryptContent: async (c) => takeOver(c).map((x) => x + 1).buffer,
+  _decryptContent: async (c) => takeOver(c).map((x) => x - 1).buffer,
   closeResources() {
     this.closed = true;
   },
@@ -333,6 +338,268 @@ describe("Engine impl: S3 adapter", () => {
       store.read("a.md", { expectToken: '"other"' }),
       (e: any) => e.syncErrorKind === "precondition"
     );
+  });
+
+  describe("large objects", () => {
+    const MIB = 1024 * 1024;
+    const library = new Cipher("base64");
+    const realCipher: S3RemoteCipher = {
+      ...stubCipher(),
+      _decryptContent: async (c) =>
+        (await library.decryptData(takeOver(c))).buffer as ArrayBuffer,
+    };
+    const etag = '"e"';
+
+    /** A bucket with one object that answers range requests as S3 does. */
+    const bucketWith = (
+      stored: Uint8Array,
+      change: (rsp: any, start: number) => any = (rsp) => rsp
+    ) =>
+      mockClient((name, input) => {
+        assert.equal(name, "GetObjectCommand");
+        const range = /^bytes=(\d+)-(\d+)$/.exec(input.Range)!;
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2]) + 1, stored.byteLength);
+        const body = stored.slice(start, end);
+        return change(
+          {
+            ETag: etag,
+            ContentLength: body.byteLength,
+            ContentRange: `bytes ${start}-${end - 1}/${stored.byteLength}`,
+            LastModified: new Date(1_700_000_000_000),
+            Metadata: { mtime: "1702732800" },
+            Body: { transformToByteArray: async () => body },
+          },
+          start
+        );
+      });
+
+    const storeOn = (client: ReturnType<typeof mockClient>, password = "pw") =>
+      new S3RemoteStore(cfg(), password, "rclone-base64", {
+        client,
+        cipher: realCipher,
+      });
+
+    const collect = async (parts: AsyncIterable<ArrayBuffer>) => {
+      const got: Buffer[] = [];
+      for await (const p of parts) {
+        got.push(Buffer.from(p));
+      }
+      return got;
+    };
+
+    for (const [what, size, count] of [
+      ["one byte over a part", 8 * MIB + 1, 2],
+      ["exactly two parts", 16 * MIB, 2],
+      ["a part and some blocks", 8 * MIB + 200_000, 2],
+      ["less than a part", 70_000, 1],
+    ] as const) {
+      it(`come in parts of 8 MiB, decrypted: ${what}`, async () => {
+        const plain = randomBytes(size);
+        // The largest nonce: counting on from it must carry over every byte.
+        const stored = await library.encryptData(
+          plain,
+          new Uint8Array(24).fill(255)
+        );
+        const client = bucketWith(stored);
+        const r = await storeOn(client).readParts("a.pdf", {
+          expectToken: "e",
+        });
+        assert.equal(r.meta.storedSize, stored.byteLength);
+        assert.equal(r.meta.plainSize, size);
+        assert.equal(r.meta.token, "e");
+        assert.equal(r.meta.clientMtimeMs, 1702732800000);
+        const parts = await collect(r.parts);
+        assert.equal(parts.length, count);
+        assert.ok(parts.every((p) => p.byteLength <= 8 * MIB));
+        assert.ok(Buffer.concat(parts).equals(plain));
+        assert.ok(client.sent.every((c) => c.input.IfMatch === etag));
+      });
+    }
+
+    it("come in parts without encryption too", async () => {
+      const plain = randomBytes(20 * MIB);
+      const client = bucketWith(plain);
+      const r = await storeOn(client, "").readParts("a.pdf");
+      const parts = await collect(r.parts);
+      assert.deepEqual(
+        parts.map((p) => p.byteLength / MIB),
+        [8, 8, 4]
+      );
+      assert.ok(Buffer.concat(parts).equals(plain));
+      assert.equal(client.sent[2].input.IfMatch, etag, "one version only");
+    });
+
+    it("a server that ignores the range sends the whole object at once", async () => {
+      const plain = randomBytes(9 * MIB);
+      const stored = await library.encryptData(plain, undefined);
+      const client = mockClient(() => ({
+        ETag: etag,
+        ContentLength: stored.byteLength,
+        LastModified: new Date(1_700_000_000_000),
+        Body: { transformToByteArray: async () => stored.slice() },
+      }));
+      const r = await storeOn(client).readParts("a.pdf");
+      const parts = await collect(r.parts);
+      assert.equal(client.sent.length, 1);
+      assert.equal(r.meta.plainSize, plain.byteLength);
+      assert.ok(Buffer.concat(parts).equals(plain));
+    });
+
+    it("an object that changes between two parts is a remote change", async () => {
+      const client = bucketWith(
+        await library.encryptData(randomBytes(9 * MIB), undefined),
+        (rsp, start) => {
+          if (start > 0) {
+            const e: any = new Error("PreconditionFailed");
+            e.$metadata = { httpStatusCode: 412 };
+            throw e;
+          }
+          return rsp;
+        }
+      );
+      const r = await storeOn(client).readParts("a.pdf");
+      await assert.rejects(
+        collect(r.parts),
+        (e: any) => e.syncErrorKind === "precondition"
+      );
+    });
+
+    it("an incomplete part is an error, not a shorter file", async () => {
+      const client = bucketWith(
+        randomBytes(9 * MIB),
+        (rsp, start) =>
+          start === 0
+            ? rsp
+            : {
+                ...rsp,
+                Body: { transformToByteArray: async () => new Uint8Array(5) },
+              }
+      );
+      const r = await storeOn(client, "").readParts("a.pdf");
+      await assert.rejects(
+        collect(r.parts),
+        (e: any) => e.syncErrorKind === "network"
+      );
+    });
+
+    it("another part than the requested one is an error, not content", async () => {
+      const client = bucketWith(randomBytes(24 * MIB), (rsp, start) =>
+        start === 0
+          ? rsp
+          : {
+              ...rsp,
+              ContentRange: `bytes 0-${8 * MIB - 1}/${24 * MIB}`,
+            }
+      );
+      const r = await storeOn(client, "").readParts("a.pdf");
+      await assert.rejects(
+        collect(r.parts),
+        (e: any) => e.syncErrorKind === "network"
+      );
+    });
+
+    /** Damages the byte `at` in the first `times` answers that start at or after `from`. */
+    const damaged = (from: number, times: number, at = 5000) => {
+      let left = times;
+      return (rsp: any, start: number) => {
+        if (start < from || left === 0) {
+          return rsp;
+        }
+        left--;
+        return {
+          ...rsp,
+          Body: {
+            transformToByteArray: async () => {
+              const body = await rsp.Body.transformToByteArray();
+              body[at] ^= 1;
+              return body;
+            },
+          },
+        };
+      };
+    };
+
+    for (const [what, from, at] of [
+      ["the first part", 0, 5000],
+      ["the header of the file", 0, 10],
+      ["a later part", 1, 5000],
+    ] as const) {
+      it(`a part that does not decrypt is read once more: ${what}`, async () => {
+        const plain = randomBytes(20 * MIB);
+        const stored = await library.encryptData(plain, undefined);
+        const client = bucketWith(stored, damaged(from, 1, at));
+        const r = await storeOn(client).readParts("a.pdf");
+        assert.ok(Buffer.concat(await collect(r.parts)).equals(plain));
+        assert.equal(client.sent.length, 4, "three parts and one repeated");
+      });
+    }
+
+    it("a part that never decrypts is a crypto error after the second try", async () => {
+      const stored = await library.encryptData(randomBytes(20 * MIB), undefined);
+      const client = bucketWith(stored, damaged(1, Number.POSITIVE_INFINITY));
+      const r = await storeOn(client).readParts("a.pdf");
+      await assert.rejects(
+        collect(r.parts),
+        (e: any) => e.syncErrorKind === "crypto"
+      );
+      assert.equal(client.sent.length, 3);
+    });
+
+    /** An answer as the SDK gives it: a web stream with a method that copies the content. */
+    const streamed = (...chunks: Uint8Array[]) => ({
+      ETag: etag,
+      LastModified: new Date(1_700_000_000_000),
+      Body: Object.assign(
+        new ReadableStream({
+          start(controller) {
+            chunks.forEach((c) => controller.enqueue(c));
+            controller.close();
+          },
+        }),
+        {
+          transformToByteArray: async () => {
+            throw new Error("this would copy the content");
+          },
+        }
+      ),
+    });
+
+    it("content that arrives as one buffer is not copied", async () => {
+      const content = new Uint8Array(70_000).fill(7);
+      const client = mockClient(() => streamed(content));
+      const r = await storeOn(client, "").read("a.pdf");
+      assert.equal(r.bytes, content.buffer);
+    });
+
+    it("content that arrives in chunks is joined", async () => {
+      const content = randomBytes(70_000);
+      const client = mockClient(() =>
+        streamed(content.subarray(0, 100), content.subarray(100))
+      );
+      const r = await storeOn(client, "").read("a.pdf");
+      assert.ok(Buffer.from(r.bytes).equals(content));
+    });
+
+    it("a whole file that does not decrypt is read once more", async () => {
+      const plain = randomBytes(70_000);
+      const stored = await library.encryptData(plain, undefined);
+      let answers = 0;
+      const client = mockClient(() => {
+        const body = stored.slice();
+        if (answers++ === 0) {
+          body[5000] ^= 1;
+        }
+        return {
+          ETag: etag,
+          LastModified: new Date(1_700_000_000_000),
+          Body: { transformToByteArray: async () => body },
+        };
+      });
+      const r = await storeOn(client).read("a.pdf");
+      assert.ok(Buffer.from(r.bytes).equals(plain));
+      assert.equal(client.sent.length, 2);
+    });
   });
 
   it("no versioning request (A2); describe() validates the configuration (A14)", async () => {

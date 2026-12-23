@@ -395,6 +395,7 @@ const runLocked = async (
   const remoteBytes = new Map<string, ArrayBuffer>();
   const probes = await runProbes(requests, keys, ports, {
     signal,
+    transferByteBudget: options.transferByteBudget,
     remoteBytes,
     onProbeDone: touch,
     adopt: real
@@ -518,6 +519,7 @@ const runLocked = async (
     identityHash: hash,
     configDir: ctx.configDir,
     concurrency,
+    transferByteBudget: options.transferByteBudget,
     conditionalWrites: caps.conditionalWrites,
     prunedKeys,
     adoptedKeys,

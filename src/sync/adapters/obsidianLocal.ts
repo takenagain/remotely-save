@@ -7,12 +7,13 @@
  * which lags behind writes and does not index the config folder (A10).
  */
 
-import type { DataAdapter, Vault } from "obsidian";
+import type { DataAdapter, DataWriteOptions, Vault } from "obsidian";
 import { TEMP_FILE_MAX_AGE_MS, TEMP_FILE_PATTERN } from "../constants";
 import { SyncError } from "../errors";
 import { runPool } from "../pool";
 import type {
   DeleteDestination,
+  FileContent,
   LocalFile,
   LocalListing,
   LocalStatResult,
@@ -28,7 +29,29 @@ export interface ObsidianLocalOptions {
   deleteToWhere: DeleteDestination;
   /** Top-level hidden folders to walk anyway (the skip rules sync them too). */
   syncHiddenFolders?: string[];
+  /** The vault is on iOS or Android, where every call to a file goes through a slow bridge. */
+  mobile?: boolean;
 }
+
+interface FileStat {
+  size: number;
+  mtime: number;
+  ctime: number;
+}
+
+/** The part of Obsidian's mobile adapter below its public API that folderStats() uses. */
+interface MobileAdapter {
+  getFullPath(path: string): string;
+  fs: {
+    readdir(
+      fullPath: string
+    ): Promise<({ name: string; type: string } & FileStat)[]>;
+  };
+}
+
+/** A name on disk in the form that Obsidian uses for paths. */
+const vaultName = (name: string) =>
+  name.replace(/[\u00A0\u202F]/g, " ").normalize("NFC");
 
 /** mtime, else ctime, else 0 (the engine skips a file with both 0: local_stat_invalid). */
 const mtimeOf = (
@@ -80,6 +103,8 @@ const sameFile = (a: LocalFile, b: LocalFile) =>
 export class ObsidianLocalStore implements LocalStore {
   /** Set by removeStaleTempFiles(): the next list() deletes stale temp files (A1). */
   private removeStaleOnList = false;
+  /** Folders this run has seen or made, so that not every file asks for its folders again. */
+  private readonly knownFolders = new Set<string>([""]);
 
   constructor(
     private readonly vault: Vault,
@@ -112,9 +137,11 @@ export class ObsidianLocalStore implements LocalStore {
 
   /**
    * Walks the vault with adapter.list. Returns file paths and folder paths (no trailing "/").
-   * Any error aborts the walk.
+   * Any error aborts the walk. `stats` collects what the folders tell about their files.
    */
-  private async walk(): Promise<{ files: string[]; folders: string[] }> {
+  private async walk(
+    stats?: Map<string, FileStat>
+  ): Promise<{ files: string[]; folders: string[] }> {
     const files: string[] = [];
     const folders: string[] = [];
     let level = [""];
@@ -124,6 +151,9 @@ export class ObsidianLocalStore implements LocalStore {
         const children = await this.adapter.list(folder === "" ? "/" : folder);
         for (const f of children.files) {
           files.push(stripLeadingSlash(f));
+        }
+        if (stats !== undefined && children.files.length > 1) {
+          await this.folderStats(folder, stats);
         }
         for (const sub of children.folders) {
           const key = stripLeadingSlash(stripSlash(sub));
@@ -139,24 +169,77 @@ export class ObsidianLocalStore implements LocalStore {
     return { files, folders };
   }
 
+  /**
+   * On mobile one call tells the size and times of all files in a folder, but adapter.list()
+   * passes on the names only, and a stat() per file takes thousands of calls. This asks for the
+   * folder below the public API. What it does not tell, list() asks for file by file.
+   */
+  private async folderStats(folder: string, stats: Map<string, FileStat>) {
+    const adapter = this.adapter as unknown as MobileAdapter;
+    try {
+      const path = adapter.getFullPath(folder === "" ? "/" : folder);
+      for (const e of await adapter.fs.readdir(path)) {
+        const stat = {
+          size: e.size,
+          mtime: Math.round(e.mtime),
+          ctime: Math.round(e.ctime),
+        };
+        if (e.type === "file" && Object.values(stat).every(Number.isFinite)) {
+          const name = vaultName(e.name);
+          stats.set(folder === "" ? name : `${folder}/${name}`, stat);
+        }
+      }
+    } catch (e) {
+      // not available in this version of Obsidian
+    }
+  }
+
+  /** folderStats() must agree with stat() to the millisecond; three files are compared. */
+  private async checkFolderStats(stats: Map<string, FileStat>) {
+    const all = [...stats];
+    const some = [all[0], all[all.length >> 1], all[all.length - 1]];
+    for (const [key, quick] of new Set(all.length > 0 ? some : [])) {
+      const s = await this.adapter.stat(key);
+      if (
+        s?.size !== quick.size ||
+        s.mtime !== quick.mtime ||
+        s.ctime !== quick.ctime
+      ) {
+        stats.clear();
+        return;
+      }
+    }
+  }
+
   /** The paths list() would return, without looking at the files themselves. */
   async listKeys(): Promise<string[]> {
     return (await this.walk()).files.sort();
   }
 
   async list(): Promise<LocalListing> {
-    const { files, folders } = await this.walk();
+    const stats = new Map<string, FileStat>();
+    const { files, folders } = await this.walk(
+      this.opts.mobile ? stats : undefined
+    );
+    await this.checkFolderStats(stats);
+    for (const f of folders) {
+      this.knownFolders.add(f);
+    }
     const removeStale = this.removeStaleOnList;
     this.removeStaleOnList = false;
     const cutoff = Date.now() - TEMP_FILE_MAX_AGE_MS;
     const listed: LocalFile[] = [];
     await runPool(files, STAT_CONCURRENCY, async (key) => {
-      const s = await this.adapter.stat(key);
-      if (s === null || s === undefined) {
-        throw new Error(`${key} disappeared while listing the vault`);
-      }
-      if (s.type !== "file") {
-        return;
+      let s: FileStat | undefined = stats.get(key);
+      if (s === undefined) {
+        const asked = await this.adapter.stat(key);
+        if (asked === null || asked === undefined) {
+          throw new Error(`${key} disappeared while listing the vault`);
+        }
+        if (asked.type !== "file") {
+          return;
+        }
+        s = asked;
       }
       if (
         removeStale &&
@@ -192,12 +275,68 @@ export class ObsidianLocalStore implements LocalStore {
   }
 
   private async mkdirs(folder: string) {
-    const segs = folder === "" ? [] : folder.split("/");
-    for (let i = 1; i <= segs.length; i++) {
-      const f = segs.slice(0, i).join("/");
-      if (!(await this.adapter.exists(f))) {
-        await this.adapter.mkdir(f);
+    if (this.knownFolders.has(folder)) {
+      return;
+    }
+    await this.mkdirs(parentOf(folder));
+    if (!(await this.adapter.exists(folder))) {
+      await this.adapter.mkdir(folder);
+    }
+    this.knownFolders.add(folder);
+  }
+
+  /** Writes a new file, one part after the other when the content comes in parts. */
+  private async create(
+    path: string,
+    content: FileContent,
+    options?: DataWriteOptions
+  ) {
+    if (!(Symbol.asyncIterator in content)) {
+      await this.start(path, content, options);
+      return;
+    }
+    // Obsidian appends bytes since 1.12.3.
+    const canAppend = typeof this.adapter.appendBinary === "function";
+    const parts: ArrayBuffer[] = [];
+    let size = 0;
+    for await (const part of content) {
+      if (!canAppend) {
+        parts.push(part);
+      } else if (size === 0) {
+        await this.start(path, part, options);
+      } else {
+        await this.adapter.appendBinary(path, part, options);
       }
+      size += part.byteLength;
+    }
+    if (!canAppend) {
+      await this.start(path, await new Blob(parts).arrayBuffer(), options);
+    }
+    if ((await this.adapter.stat(path))?.size !== size) {
+      throw new SyncError("local_io", `${path} is incomplete`);
+    }
+  }
+
+  /** Writes the start of a new file (or all of it), and makes its folder when it is missing. */
+  private async start(
+    path: string,
+    bytes: ArrayBuffer,
+    options?: DataWriteOptions
+  ) {
+    const folder = parentOf(path);
+    const known = this.knownFolders.has(folder);
+    await this.mkdirs(folder);
+    try {
+      await this.adapter.writeBinary(path, bytes, options);
+    } catch (e) {
+      if (!known) {
+        throw e;
+      }
+      // Was the folder deleted since it was last seen? Look again.
+      this.knownFolders.clear();
+      this.knownFolders.add("");
+      await this.mkdirs(folder);
+      await this.adapter.writeBinary(path, bytes, options);
     }
   }
 
@@ -207,7 +346,7 @@ export class ObsidianLocalStore implements LocalStore {
    */
   async write(
     key: string,
-    bytes: ArrayBuffer,
+    content: FileContent,
     opts: {
       mtimeMs: number;
       ctimeMs?: number;
@@ -216,15 +355,14 @@ export class ObsidianLocalStore implements LocalStore {
     }
   ): Promise<LocalFile> {
     const folder = parentOf(key);
-    await this.mkdirs(folder);
     const tmpName = `.${baseName(key)}.rs-tmp-${randomSuffix()}`;
     const tmp = folder === "" ? tmpName : `${folder}/${tmpName}`;
-    const options: { mtime: number; ctime?: number } = { mtime: opts.mtimeMs };
+    const options: DataWriteOptions = { mtime: opts.mtimeMs };
     if (opts.ctimeMs !== undefined) {
       options.ctime = opts.ctimeMs;
     }
-    await this.adapter.writeBinary(tmp, bytes, options);
     try {
+      await this.create(tmp, content, options);
       const current = await this.stat(key);
       if (current !== null && current.kind !== "file") {
         throw new SyncError("precondition", `${key} is now a folder`);
@@ -278,11 +416,9 @@ export class ObsidianLocalStore implements LocalStore {
    * A2: the bytes are staged in this plugin's own folder (never synced, A12) and then moved to
    * the selected trash, so they keep `fileName` there.
    */
-  async trashBytes(fileName: string, bytes: ArrayBuffer): Promise<void> {
-    const staging = `${this.ownFolder}/trash-staging`;
-    await this.mkdirs(staging);
-    const path = `${staging}/${fileName}`;
-    await this.adapter.writeBinary(path, bytes);
+  async trashBytes(fileName: string, content: FileContent): Promise<void> {
+    const path = `${this.ownFolder}/trash-staging/${fileName}`;
+    await this.create(path, content);
     await this.trash(path);
   }
 
@@ -306,6 +442,7 @@ export class ObsidianLocalStore implements LocalStore {
       return false;
     }
     await this.adapter.rmdir(folder, false);
+    this.knownFolders.delete(folder);
     return true;
   }
 }

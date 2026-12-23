@@ -4,7 +4,12 @@
  */
 
 import { normalizeEtag, sameToken } from "./classify";
-import { MAX_CONSECUTIVE_FAILURES, TRANSFER_BYTE_BUDGET } from "./constants";
+import {
+  MAX_CONSECUTIVE_FAILURES,
+  PART_BYTES,
+  TRANSFER_BYTE_BUDGET,
+} from "./constants";
+import { comesInParts, openRemote } from "./content";
 import { SyncError, errorKind, errorMessage } from "./errors";
 import { BytePool, runPool } from "./pool";
 import { bytesEqual } from "./probe";
@@ -33,6 +38,8 @@ export interface ExecuteOptions {
   identityHash: string;
   configDir: string;
   concurrency: number;
+  /** Default TRANSFER_BYTE_BUDGET. */
+  transferByteBudget?: number;
   conditionalWrites: boolean;
   /** Base keys removed in G0 because a skip rule now excludes them (K7). */
   prunedKeys: string[];
@@ -42,7 +49,7 @@ export interface ExecuteOptions {
   remoteBytes?: Map<string, ArrayBuffer>;
   signal?: AbortSignal;
   callbacks?: SyncCallbacks;
-  /** Called whenever an operation finishes (watchdog progress). */
+  /** Called whenever an operation or a part of a large file finishes (watchdog progress). */
   onActivity?: () => void;
 }
 
@@ -195,22 +202,43 @@ export const executePlan = async (
   const remove = (key: string) =>
     history.apply(opts.vaultId, [{ kind: "remove", key }]);
 
+  /**
+   * The listed remote version of an item. `size` tells how many bytes have come so far. When the
+   * remote file changed since the listing, the item is skipped.
+   */
+  const readRemote = async (item: PlanItem) => {
+    const skipIfChanged = (e: unknown) =>
+      isRemoteChangeError(e)
+        ? new RuntimeSkipSignal("remote_changed_during_sync")
+        : e;
+    try {
+      const { content, meta } = await openRemote(remote, item.expectRemote!);
+      if (!(Symbol.asyncIterator in content)) {
+        return { bytes: content, content, meta, size: () => content.byteLength };
+      }
+      let size = 0;
+      const parts = async function* () {
+        try {
+          for await (const part of content) {
+            size += part.byteLength;
+            opts.onActivity?.();
+            yield part;
+          }
+        } catch (e) {
+          throw skipIfChanged(e);
+        }
+      };
+      return { content: parts(), meta, size: () => size };
+    } catch (e) {
+      throw skipIfChanged(e);
+    }
+  };
+
   /** A2: keep the remote loser in the local trash before overwriting it. */
   const keepRemoteLoser = async (item: PlanItem) => {
-    let bytes = opts.remoteBytes?.get(item.key);
-    if (bytes === undefined) {
-      try {
-        bytes = (
-          await remote.read(item.key, { expectToken: item.expectRemote!.token })
-        ).bytes;
-      } catch (e) {
-        if (isRemoteChangeError(e)) {
-          throw new RuntimeSkipSignal("remote_changed_during_sync");
-        }
-        throw e;
-      }
-    }
-    await local.trashBytes(remoteCopyName(item.key, clock.now()), bytes);
+    const content =
+      opts.remoteBytes?.get(item.key) ?? (await readRemote(item)).content;
+    await local.trashBytes(remoteCopyName(item.key, clock.now()), content);
   };
 
   const upload = async (item: PlanItem) => {
@@ -270,28 +298,28 @@ export const executePlan = async (
 
   const download = async (item: PlanItem) => {
     const key = item.key;
-    let read: Awaited<ReturnType<typeof remote.read>>;
-    try {
-      read = await remote.read(key, { expectToken: item.expectRemote!.token });
-    } catch (e) {
-      if (isRemoteChangeError(e)) {
-        throw new RuntimeSkipSignal("remote_changed_during_sync");
-      }
-      throw e;
-    }
-    if (!sameLocal(await local.stat(key), item.expectLocal)) {
-      throw new RuntimeSkipSignal("local_changed_during_sync");
-    }
+    const read = await readRemote(item);
     let identical = false;
     if (item.action === "download_overwrite" && item.expectLocal !== null) {
-      identical = bytesEqual(await local.read(key), read.bytes);
+      if (!sameLocal(await local.stat(key), item.expectLocal)) {
+        throw new RuntimeSkipSignal("local_changed_during_sync");
+      }
+      identical =
+        read.bytes !== undefined &&
+        bytesEqual(await local.read(key), read.bytes);
     }
-    let written: LocalFile | undefined;
     const mtimeMs = read.meta.clientMtimeMs ?? read.meta.lastModifiedMs;
-    if (!identical) {
+    let after: LocalFile;
+    if (identical) {
+      const s = await local.stat(key);
+      if (s === null || s.kind !== "file") {
+        throw new SyncError("local_io", `${key} is missing after comparing it`);
+      }
+      after = s.file;
+    } else {
       // A1: temp file, re-check, move the old version aside, rename into place.
       try {
-        written = await local.write(key, read.bytes, {
+        after = await local.write(key, read.content, {
           mtimeMs,
           ctimeMs: read.meta.clientCtimeMs,
           expect: item.expectLocal,
@@ -304,24 +332,21 @@ export const executePlan = async (
         throw e;
       }
     }
-    const after = await local.stat(key);
-    if (after === null || after.kind !== "file") {
-      throw new SyncError("local_io", `${key} is missing after writing it`);
-    }
     // A1 step 5: record the base only if the file is still what was written. Another size means
     // a save in between. Another mtime means either a save in between or a platform that does
     // not set the mtime: the old base stays either way, and the next run probes the key again
-    // (adopting it when the bytes are still equal).
-    if (after.file.size !== read.bytes.byteLength) {
+    // (adopting it when the bytes are still equal). A save after this point differs from the
+    // recorded base, so the next run sees it as a local change.
+    if (after.size !== read.size()) {
       throw new RuntimeSkipSignal("local_changed_during_sync");
     }
-    if (written !== undefined && after.file.mtimeMs !== mtimeMs) {
+    if (!identical && after.mtimeMs !== mtimeMs) {
       return;
     }
     await upsert(
       record(
         key,
-        after.file,
+        after,
         remotePart(read.meta, read.meta.clientMtimeMs),
         "download"
       )
@@ -354,6 +379,14 @@ export const executePlan = async (
     delete_local: deleteLocal,
   };
 
+  /** How much of a file an operation holds in memory at once. */
+  const bytesInMemory = (item: PlanItem) => {
+    const { expectLocal, expectRemote, group } = item;
+    return group === "G2" && comesInParts(remote, expectRemote!)
+      ? PART_BYTES
+      : Math.max(expectLocal?.size ?? 0, expectRemote?.storedSize ?? 0);
+  };
+
   const deletedLocally: string[] = [];
   const runGroup = async (group: ExecGroup, budget: BytePool | undefined) => {
     const items = actionable.filter((x) => x.group === group);
@@ -361,10 +394,7 @@ export const executePlan = async (
       items,
       opts.concurrency,
       async (item) => {
-        const size = Math.max(
-          item.expectLocal?.size ?? 0,
-          item.expectRemote?.storedSize ?? 0
-        );
+        const size = bytesInMemory(item);
         await budget?.acquire(size);
         try {
           await OPS[item.action]!(item);
@@ -433,7 +463,7 @@ export const executePlan = async (
   }
 
   // G1 and G2: transfers with the byte budget.
-  const bytes = new BytePool(TRANSFER_BYTE_BUDGET);
+  const bytes = new BytePool(opts.transferByteBudget ?? TRANSFER_BYTE_BUDGET);
   await runGroup("G1", bytes);
   await runGroup("G2", bytes);
 

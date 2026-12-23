@@ -17,11 +17,8 @@ interface StoredSyncRun {
 }
 
 const getSubsetOfSyncPlan = (x: string, onlyChange: boolean) => {
-  if (!onlyChange) {
-    return x;
-  }
   const y: StoredSyncRun = JSON.parse(x);
-  if (y.plan?.items !== undefined) {
+  if (onlyChange && y.plan?.items !== undefined) {
     y.plan.items = y.plan.items.filter((item) => item.action !== "noop");
   }
   return JSON.stringify(y, null, 2);

@@ -4,6 +4,7 @@
 
 import { createHash } from "crypto";
 import { sameToken } from "../../src/sync/classify";
+import { PART_BYTES } from "../../src/sync/constants";
 import { SyncError } from "../../src/sync/errors";
 import type {
   BaseChange,
@@ -12,6 +13,7 @@ import type {
   Clock,
   EnginePorts,
   EngineSettings,
+  FileContent,
   Hasher,
   HistoryMeta,
   HistoryStore,
@@ -23,6 +25,7 @@ import type {
   RemoteIdentity,
   RemoteListing,
   RemoteObjectMeta,
+  RemotePartsResult,
   RemoteReadResult,
   RemoteStore,
   RemoteWriteExpectation,
@@ -56,6 +59,18 @@ export const nodeHasher: Hasher = {
 export interface Calls {
   [op: string]: number;
 }
+
+/** All parts of a content in one buffer of its own. */
+const joined = async (content: FileContent): Promise<ArrayBuffer> => {
+  if (content instanceof ArrayBuffer) {
+    return content.slice(0);
+  }
+  const parts: ArrayBuffer[] = [];
+  for await (const p of content) {
+    parts.push(p);
+  }
+  return await new Blob(parts).arrayBuffer();
+};
 
 export class MemLocal implements LocalStore {
   files = new Map<
@@ -147,7 +162,7 @@ export class MemLocal implements LocalStore {
 
   async write(
     key: string,
-    bytes: ArrayBuffer,
+    content: FileContent,
     opts: {
       mtimeMs: number;
       ctimeMs?: number;
@@ -157,6 +172,7 @@ export class MemLocal implements LocalStore {
   ): Promise<LocalFile> {
     this.onBeforeOp?.("write", key);
     this.count("write", key);
+    const bytes = await joined(content);
     this.onBeforeRename?.(key);
     const now = this.files.has(key) ? this.file(key) : null;
     if (opts.expect !== undefined) {
@@ -184,9 +200,9 @@ export class MemLocal implements LocalStore {
     return this.file(key);
   }
 
-  async trashBytes(fileName: string, bytes: ArrayBuffer): Promise<void> {
+  async trashBytes(fileName: string, content: FileContent): Promise<void> {
     this.count("trashBytes", fileName);
-    this.trashedCopies.push({ name: fileName, bytes: bytes.slice(0) });
+    this.trashedCopies.push({ name: fileName, bytes: await joined(content) });
   }
 
   async trash(key: string): Promise<void> {
@@ -378,6 +394,30 @@ export class MemRemote implements RemoteStore {
       throw new SyncError("precondition", `token mismatch on ${key}`, 412);
     }
     return { bytes: o.bytes.slice(0), meta: this.meta(key) };
+  }
+
+  /** Called before the second and every later part is fetched. */
+  onBeforePart?: (key: string) => void;
+
+  async readParts(
+    key: string,
+    opts: { expectToken?: string } = {}
+  ): Promise<RemotePartsResult> {
+    const { bytes, meta } = await this.read(key, opts);
+    this.calls.read!--;
+    this.count("readParts", key);
+    const next = async function* (this: MemRemote) {
+      for (let i = 0; i < bytes.byteLength; i += PART_BYTES) {
+        if (i > 0) {
+          this.onBeforePart?.(key);
+          if (this.objects.get(key)?.token !== meta.token) {
+            throw new SyncError("precondition", `${key} changed`, 412);
+          }
+        }
+        yield bytes.slice(i, i + PART_BYTES);
+      }
+    };
+    return { meta, parts: next.call(this) };
   }
 
   async write(

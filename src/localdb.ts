@@ -373,7 +373,7 @@ export const insertSyncPlanRecordByVault = async (
     tsFmt: unixTimeToStr(now),
     vaultRandomID: vaultRandomID,
     remoteType: remoteType,
-    syncPlan: JSON.stringify(syncPlan /* directly stringify */, null, 2),
+    syncPlan: JSON.stringify(syncPlan), // the export adds the white space
   } as SyncPlanRecord;
   await db.syncPlansTbl.setItem(`${vaultRandomID}\t${now}`, record);
 };

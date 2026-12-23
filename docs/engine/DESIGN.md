@@ -590,7 +590,8 @@ meta (`firstSyncCompletedAtMs` absent). Each group is sorted by key and run on a
 ### 9.2 Concurrency
 
 - **Transfers** (G1, G2): `concurrency` slots (default 5, 1 to 20) plus a byte budget of
-  `TRANSFER_BYTE_BUDGET = 64 MiB` in flight. The size used is `max(local.size, remote.storedSize)`.
+  `TRANSFER_BYTE_BUDGET = 64 MiB` in flight, 24 MiB in the mobile app (A17). The size used is
+  `max(local.size, remote.storedSize)`, and `PART_BYTES` for a download that comes in parts (A17).
   A file larger than the budget waits for an empty pipeline and runs alone.
 - **G3 and G4**: `concurrency` slots, no byte budget.
 - **Probes**: `PROBE_CONCURRENCY = 16`. HEAD is cheap. The byte budget applies to downloads for
@@ -748,7 +749,7 @@ files are Apache-2.0.
   `disabled`, and any error gives `unknown`. `conditionalWrites` is **false** for now: B2 support
   for `If-Match` and `If-None-Match` on PutObject is unverified (section 17), so the HEAD pre-check
   is used.
-- `close()`: `FakeFsEncrypt.closeResources()` (terminates the rclone workers).
+- `close()`: `FakeFsEncrypt.closeResources()` (ends the cipher worker).
 
 ### 12.2 Obsidian local adapter plan (`adapters/obsidianLocal.ts`)
 
@@ -879,16 +880,15 @@ Mapped rather than dropped: legacy `syncDirection` values (M8) and `conflictActi
 ## 15. Performance and platform
 
 - **Steady state** (owner's vault, 3,625 objects): 4 ListObjectsV2 calls, rclone name decryption
-  of 3,625 names in the existing worker pool, local listing from the vault cache plus a recursive
+  of 3,625 names in the cipher worker, local listing from the vault cache plus a recursive
   config-dir listing. No HEAD, no GET.
 - **First run after the upgrade**: up to one HEAD per key on both sides, at 16 in parallel. That is
   about 3,625 HEADs, roughly a minute on a phone, and Class B transactions on B2. GETs only for
   quick-check misses.
-- **Memory**: whole-file reads are acceptable for files up to tens of MB. Uploads hold plain text
-  and cipher text, and rclone encryption copies the buffer to a worker. The 64 MiB in-flight
-  budget bounds the peak to about 3 times 64 MiB even at concurrency 5. Single files over about
-  150 MB may still exhaust iPad memory. Owners of such files should set `skipSizeLargerThan` on
-  mobile devices.
+- **Memory**: the byte budget bounds what is in flight, and downloads over 8 MiB come in parts, so
+  their size does not matter (A17). Uploads hold the whole file, as plain text and as cipher text.
+  A single upload over about 150 MB may still exhaust iPad memory. Owners of such files should set
+  `skipSizeLargerThan` on mobile devices.
 - **History**: about 1 MB in IndexedDB. Base writes go one per operation, and G0 is one batch.
 - **Engine core**: uses only ES2015 and DOM APIs (`TextEncoder`, `crypto.subtle` via the `Hasher`
   port).
@@ -991,8 +991,8 @@ Executor:
 
 - **T-EX-01** Group order G0 to G5 (spy timestamps). G3 and G4 do not run when one G1 operation
   failed.
-- **T-EX-02** At most `concurrency` transfers in flight. In-flight bytes stay ≤ 64 MiB. A 100 MiB
-  file runs alone.
+- **T-EX-02** At most `concurrency` transfers in flight. In-flight bytes stay within the byte budget.
+  A 100 MiB upload runs alone. Downloads in parts count as 8 MiB each.
 - **T-EX-03** The local file changes between listing and operation (`onBeforeOp` edits it):
   `local_changed_during_sync`, no write, base untouched. Covers up, dn and rm-L.
 - **T-EX-04** The remote changes between listing and operation: `remote_changed_during_sync` for

@@ -263,8 +263,9 @@ DESIGN.md section 5 holds the exact algorithm and a table of examples.
   engine core). Test: T-AD-11.
 - **P2** Default concurrency is 5 parallel transfers (setting `concurrency`, 1 to 20).
   Test: T-EX-02.
-- **P3** Files are read and written whole in memory. In-flight transfer bytes MUST be capped
-  at 64 MiB in total. A single file larger than the cap runs alone. Test: T-EX-02.
+- **P3** In-flight transfer bytes MUST be capped, at 64 MiB in total and at 24 MiB in the mobile
+  app. Downloads over 8 MiB MUST be fetched, decrypted and written in parts. Uploads are read
+  whole; one that is larger than the cap runs alone. Test: T-EX-02.
 - **P4** A steady-state run with no changes on a vault of about 4,000 files MUST issue no
   per-object remote request: only ListObjectsV2 pages (4 for 3,625 objects). Test: T-AD-01,
   T-SC-01.

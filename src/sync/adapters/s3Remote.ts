@@ -21,12 +21,12 @@ import {
   PutObjectCommand,
   type _Object,
 } from "@aws-sdk/client-s3";
-import { decryptedSize } from "@fyears/rclone-crypt";
+import { add, decryptedSize } from "@fyears/rclone-crypt";
 import * as mime from "mime-types";
 import { DEFAULT_CONTENT_TYPE, type S3Config } from "../../baseTypes";
 import { isSpecialFolderNameToSkip } from "../../misc";
 import { fallbackToken, normalizeEtag, sameToken } from "../classify";
-import { MARKER_CHECK_NAME } from "../constants";
+import { MARKER_CHECK_NAME, PART_BYTES } from "../constants";
 import { SyncError } from "../errors";
 import { canonicalIdentity, canonicalPrefix, markerKey } from "../identity";
 import { runPool } from "../pool";
@@ -37,6 +37,7 @@ import type {
   RemoteIdentity,
   RemoteListing,
   RemoteObjectMeta,
+  RemotePartsResult,
   RemoteReadResult,
   RemoteStore,
   RemoteWriteExpectation,
@@ -68,6 +69,16 @@ const NAME_DECRYPT_CONCURRENCY = 32;
 /** A11: every request gets this long, plus one second per MIN_THROUGHPUT bytes of body. */
 const REQUEST_TIMEOUT_MS = 60_000;
 const MIN_THROUGHPUT = 64 * 1024;
+
+/**
+ * An encrypted file: a header of 8 magic bytes and a nonce of 24, then blocks of 64 KiB that
+ * take 16 bytes more when stored. The nonce goes up by one with every block.
+ */
+const CRYPT_MAGIC = 8;
+const CRYPT_HEADER = 32;
+const CRYPT_BLOCK = 64 * 1024;
+const CRYPT_STORED_BLOCK = CRYPT_BLOCK + 16;
+const BLOCKS_PER_PART = PART_BYTES / CRYPT_BLOCK;
 
 /** Token from an ETag, or the fallback token when the server sent none (A9). */
 const tokenOf = (
@@ -142,7 +153,25 @@ export const toSyncError = (e: unknown, what: string): SyncError => {
 const isNotFound = (e: unknown) =>
   toSyncError(e, "").syncErrorKind === "not_found";
 
-/** GetObject body to ArrayBuffer (SDK stream mixin, web stream or Blob). */
+/** The content of a stream. One chunk, as Obsidian's requests give it, is not copied. */
+const readStream = async (
+  stream: ReadableStream<Uint8Array>
+): Promise<Uint8Array> => {
+  const chunks: Uint8Array[] = [];
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    chunks.push(value);
+  }
+  return chunks.length === 1
+    ? chunks[0]
+    : new Uint8Array(await new Blob(chunks as BlobPart[]).arrayBuffer());
+};
+
+/** GetObject body to ArrayBuffer (web stream, SDK stream mixin or Blob). */
 const bodyToArrayBuffer = async (body: unknown): Promise<ArrayBuffer> => {
   // biome-ignore lint/suspicious/noExplicitAny: the SDK body type is a union of stream types
   const b = body as any;
@@ -150,13 +179,10 @@ const bodyToArrayBuffer = async (body: unknown): Promise<ArrayBuffer> => {
     throw new Error("the object has no body");
   }
   let bytes: Uint8Array;
-  if (typeof b.transformToByteArray === "function") {
+  if (typeof ReadableStream !== "undefined" && b instanceof ReadableStream) {
+    bytes = await readStream(b);
+  } else if (typeof b.transformToByteArray === "function") {
     bytes = await b.transformToByteArray();
-  } else if (
-    typeof ReadableStream !== "undefined" &&
-    b instanceof ReadableStream
-  ) {
-    bytes = new Uint8Array(await new Response(b).arrayBuffer());
   } else if (typeof b.arrayBuffer === "function") {
     bytes = new Uint8Array(await b.arrayBuffer());
   } else if (b instanceof Uint8Array) {
@@ -164,9 +190,11 @@ const bodyToArrayBuffer = async (body: unknown): Promise<ArrayBuffer> => {
   } else {
     throw new Error("unsupported object body type");
   }
-  return bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength
+  const { buffer, byteOffset, byteLength } = bytes;
+  return (
+    byteLength === buffer.byteLength
+      ? buffer
+      : buffer.slice(byteOffset, byteOffset + byteLength)
   ) as ArrayBuffer;
 };
 
@@ -608,15 +636,16 @@ export class S3RemoteStore implements RemoteStore {
     return this.metaFrom(key, rsp, rsp.ContentLength ?? 0);
   }
 
-  async read(
+  /** GetObject of the whole object, or of `length` bytes from `start`. */
+  private async get(
     key: string,
-    opts: { expectToken?: string } = {}
-  ): Promise<RemoteReadResult> {
+    expect: string | undefined,
+    range?: { start: number; length: number }
+  ): Promise<{ meta: RemoteObjectMeta; stored: ArrayBuffer; ranged: boolean }> {
     const raw = await this.rawKeyOf(key);
     // biome-ignore lint/suspicious/noExplicitAny: SDK response
     let rsp: any;
     let stored: ArrayBuffer;
-    const expect = opts.expectToken;
     try {
       rsp = await this.send(
         new GetObjectCommand({
@@ -624,35 +653,138 @@ export class S3RemoteStore implements RemoteStore {
           Key: this.prefix + raw,
           // A fallback token is checked below only.
           IfMatch: this.ifMatch(key, expect),
+          Range:
+            range === undefined
+              ? undefined
+              : `bytes=${range.start}-${range.start + range.length - 1}`,
         }),
         `GET ${key}`,
-        this.sizes.get(key) ?? 0
+        range?.length ?? this.sizes.get(key) ?? 0
       );
       stored = await bodyToArrayBuffer(rsp.Body);
     } catch (e) {
       throw toSyncError(e, `GET ${key}`);
     }
-    const got = this.metaFrom(key, rsp, rsp.ContentLength ?? stored.byteLength);
-    if (expect !== undefined && !sameToken(got.token, expect)) {
+    // "bytes <first>-<last>/<size of the object>", missing when the server ignored the range
+    const sent = /^bytes (\d+)-\d+\/(\d+)$/.exec(rsp.ContentRange ?? "");
+    const meta = this.metaFrom(
+      key,
+      rsp,
+      sent === null ? rsp.ContentLength ?? stored.byteLength : Number(sent[2])
+    );
+    if (expect !== undefined && !sameToken(meta.token, expect)) {
       throw new SyncError(
         "precondition",
-        `GET ${key}: token ${got.token} differs from the listed ${expect}`,
+        `GET ${key}: token ${meta.token} differs from the listed ${expect}`,
         412
       );
     }
-    let bytes: ArrayBuffer;
+    const ranged = range !== undefined && sent !== null;
+    if (
+      ranged &&
+      (Number(sent[1]) !== range.start ||
+        stored.byteLength !==
+          Math.min(range.length, meta.storedSize - range.start))
+    ) {
+      throw new SyncError(
+        "network",
+        `GET ${key}: the answer is not the requested part`
+      );
+    }
+    return { meta, stored, ranged };
+  }
+
+  private async decrypt(
+    key: string,
+    stored: ArrayBuffer
+  ): Promise<ArrayBuffer> {
+    if (!this.encrypted) {
+      return stored;
+    }
     try {
-      bytes = this.encrypted
-        ? await this.cipher._decryptContent(stored)
-        : stored;
+      return await this.cipher._decryptContent(stored);
     } catch (e) {
       throw new SyncError(
         "crypto",
         `cannot decrypt the content of ${key}: ${(e as Error)?.message ?? e}`
       );
     }
-    got.plainSize = bytes.byteLength;
-    return { bytes, meta: got };
+  }
+
+  /**
+   * Every stored block has a checksum, so bytes damaged on the way show here. They are fetched
+   * once more; damage that stays is an error.
+   */
+  private async getPlain(
+    key: string,
+    get: () => Promise<ArrayBuffer>
+  ): Promise<ArrayBuffer> {
+    try {
+      return await this.decrypt(key, await get());
+    } catch (e) {
+      if (!(e instanceof SyncError) || e.syncErrorKind !== "crypto") {
+        throw e;
+      }
+      console.warn(`Remotely Save: ${e.message}. Reading it again.`);
+      return await this.decrypt(key, await get());
+    }
+  }
+
+  async read(
+    key: string,
+    opts: { expectToken?: string } = {}
+  ): Promise<RemoteReadResult> {
+    let meta!: RemoteObjectMeta;
+    const bytes = await this.getPlain(key, async () => {
+      const got = await this.get(key, opts.expectToken);
+      meta = got.meta;
+      return got.stored;
+    });
+    meta.plainSize = bytes.byteLength;
+    return { bytes, meta };
+  }
+
+  async readParts(
+    key: string,
+    opts: { expectToken?: string } = {}
+  ): Promise<RemotePartsResult> {
+    // The cipher takes complete files only. So each request also covers the 32 bytes before its
+    // blocks, and they are replaced by a header whose nonce is counted on to the first block.
+    const lead = this.encrypted ? CRYPT_HEADER : 0;
+    const step = this.encrypted
+      ? BLOCKS_PER_PART * CRYPT_STORED_BLOCK
+      : PART_BYTES;
+    const length = lead + step;
+    const begin = await this.get(key, opts.expectToken, { start: 0, length });
+    const { meta, ranged } = begin;
+    let first: ArrayBuffer | undefined = begin.stored;
+    let header: Uint8Array;
+    const read = (part: number) =>
+      this.getPlain(key, async () => {
+        const start = part * step;
+        const stored =
+          first ?? (await this.get(key, meta.token, { start, length })).stored;
+        first = undefined;
+        if (part === 0) {
+          header = new Uint8Array(stored.slice(0, lead));
+        } else if (this.encrypted) {
+          const own = header.slice();
+          add(part * BLOCKS_PER_PART, own.subarray(CRYPT_MAGIC));
+          new Uint8Array(stored).set(own);
+        }
+        return stored;
+      });
+    const parts = async function* () {
+      yield await read(0);
+      for (
+        let part = 1;
+        ranged && part * step + lead < meta.storedSize;
+        part++
+      ) {
+        yield await read(part);
+      }
+    };
+    return { meta, parts: parts() };
   }
 
   async write(
@@ -662,6 +794,7 @@ export class S3RemoteStore implements RemoteStore {
   ): Promise<RemoteObjectMeta> {
     const raw = await this.rawKeyOf(key);
     const fullKey = this.prefix + raw;
+    const plainSize = bytes.byteLength; // the cipher empties the buffer
     const body = this.encrypted
       ? await this.cipher._encryptContent(bytes)
       : bytes;
@@ -698,7 +831,7 @@ export class S3RemoteStore implements RemoteStore {
       key,
       token: rsp?.ETag === undefined ? "" : normalizeEtag(rsp.ETag),
       storedSize: body.byteLength,
-      plainSize: bytes.byteLength,
+      plainSize,
       lastModifiedMs: Math.floor(Date.now() / 1000) * 1000,
       clientMtimeMs: opts.mtimeMs,
       clientCtimeMs: opts.ctimeMs,

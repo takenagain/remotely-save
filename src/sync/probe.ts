@@ -10,6 +10,7 @@ import {
   TRANSFER_BYTE_BUDGET,
 } from "./constants";
 import { errorKind, errorMessage } from "./errors";
+import { openRemote } from "./content";
 import { BytePool, runPool } from "./pool";
 import type {
   KeyState,
@@ -56,18 +57,36 @@ export const selectProbes: SelectProbesFn = (
   return res;
 };
 
-export const bytesEqual = (a: ArrayBuffer, b: ArrayBuffer): boolean => {
-  if (a.byteLength !== b.byteLength) {
+/** Is `part` what `whole` holds from `offset` on? */
+const holdsAt = (whole: ArrayBuffer, offset: number, part: ArrayBuffer) => {
+  if (offset + part.byteLength > whole.byteLength) {
     return false;
   }
-  const x = new Uint8Array(a);
-  const y = new Uint8Array(b);
-  for (let i = 0; i < x.length; i++) {
+  const x = new Uint8Array(whole, offset);
+  const y = new Uint8Array(part);
+  for (let i = 0; i < y.length; i++) {
     if (x[i] !== y[i]) {
       return false;
     }
   }
   return true;
+};
+
+export const bytesEqual = (a: ArrayBuffer, b: ArrayBuffer): boolean =>
+  a.byteLength === b.byteLength && holdsAt(a, 0, b);
+
+const partsEqual = async (
+  whole: ArrayBuffer,
+  parts: AsyncIterable<ArrayBuffer>
+): Promise<boolean> => {
+  let offset = 0;
+  for await (const part of parts) {
+    if (!holdsAt(whole, offset, part)) {
+      return false;
+    }
+    offset += part.byteLength;
+  }
+  return offset === whole.byteLength;
 };
 
 const sameSecond = (a: number, b: number) =>
@@ -156,30 +175,27 @@ const probeOne = async (
     const size = Math.max(L.size, R.storedSize);
     await c.bytes.acquire(size);
     try {
-      let remoteBytes: ArrayBuffer;
-      try {
-        const r = await c.remote.read(req.key, { expectToken: R.token });
-        remoteBytes = r.bytes;
-        if (
-          res.clientMtimeMs === undefined &&
-          r.meta.clientMtimeMs !== undefined
-        ) {
-          res.clientMtimeMs = r.meta.clientMtimeMs;
-        }
-      } catch (e) {
-        const k = errorKind(e);
-        if (k === "precondition" || k === "not_found") {
-          res.remoteChanged = true;
-          return res;
-        }
-        throw e;
+      const { content, meta } = await openRemote(c.remote, R);
+      if (res.clientMtimeMs === undefined && meta.clientMtimeMs !== undefined) {
+        res.clientMtimeMs = meta.clientMtimeMs;
       }
       const localBytes = await c.local.read(req.key);
-      res.equal = bytesEqual(localBytes, remoteBytes);
-      res.equalBy = "bytes";
-      if (!res.equal && remoteBytes.byteLength <= BYTE_COMPARE_MAX) {
-        c.remoteBytes?.set(req.key, remoteBytes); // A2: reused for the remote loser copy
+      if (Symbol.asyncIterator in content) {
+        res.equal = await partsEqual(localBytes, content);
+      } else {
+        res.equal = bytesEqual(localBytes, content);
+        if (!res.equal && content.byteLength <= BYTE_COMPARE_MAX) {
+          c.remoteBytes?.set(req.key, content); // A2: reused for the remote loser copy
+        }
       }
+      res.equalBy = "bytes";
+    } catch (e) {
+      const k = errorKind(e);
+      if (k === "precondition" || k === "not_found") {
+        res.remoteChanged = true;
+        return res;
+      }
+      throw e;
     } finally {
       c.bytes.release(size);
     }
@@ -196,6 +212,8 @@ export interface RunProbesOptions {
   signal?: AbortSignal;
   /** A7: called as soon as a key is proven equal (real runs write its base here). */
   adopt?: (state: KeyState, result: ProbeResult) => Promise<void>;
+  /** Default TRANSFER_BYTE_BUDGET. */
+  transferByteBudget?: number;
   /** A2: remote bytes read by a byte comparison that found a difference. */
   remoteBytes?: Map<string, ArrayBuffer>;
   /** Called after each probe (watchdog progress). */
@@ -214,7 +232,7 @@ export const runProbes = async (
   const ctx: ProbeContext = {
     local: ports.local,
     remote: ports.remote,
-    bytes: new BytePool(TRANSFER_BYTE_BUDGET),
+    bytes: new BytePool(opts.transferByteBudget ?? TRANSFER_BYTE_BUDGET),
     remoteBytes: opts.remoteBytes,
   };
   await runPool(

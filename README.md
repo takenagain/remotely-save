@@ -129,8 +129,9 @@ which ones.
 - **Your secrets are as safe as your device.** The S3 key and the password are kept in Obsidian's
   keychain, not in the plugin's settings file, and they are never synced or exported. Other
   installed plugins can read that keychain, so only install plugins that you trust.
-- **Large files on mobile.** Whole files are held in memory; set "Skip large files" on phones and
-  tablets if your vault has files of a hundred megabytes or more.
+- **Large uploads from mobile.** Downloads of any size come in parts, but a file is held in memory
+  as a whole while it is uploaded. Set "Skip large files" on phones and tablets if you add files of
+  a hundred megabytes or more there.
 
 ## License
 

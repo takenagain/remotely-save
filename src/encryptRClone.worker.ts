@@ -1,184 +1,61 @@
-import { Cipher as CipherRCloneCryptPack } from "@fyears/rclone-crypt";
-import { nanoid } from "nanoid";
+import { Cipher } from "@fyears/rclone-crypt";
+import type { CipherAnswer, CipherRequest } from "./encryptRClone";
 
-const ctx: WorkerGlobalScope = self as any;
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+const cipher = new Cipher("base64");
 
-const workerNanoID = nanoid();
-const cipher = new CipherRCloneCryptPack("base64");
+/** Stored folder paths and their plain ones: most names share their folder with others. */
+const folders = new Map<string, string>();
 
-// console.debug(`worker [${workerNanoID}]: cipher created`);
-
-async function encryptNameStr(input: string) {
-  const res = await cipher.encryptFileName(input);
-  return res;
-}
-
-async function decryptNameStr(input: string) {
-  return await cipher.decryptFileName(input);
-}
-
-async function encryptContentBuf(input: ArrayBuffer) {
-  return (await cipher.encryptData(new Uint8Array(input), undefined)).buffer;
-}
-
-async function decryptContentBuf(input: ArrayBuffer) {
-  return (await cipher.decryptData(new Uint8Array(input))).buffer;
-}
-
-ctx.addEventListener("message", async (event: any) => {
-  const port: MessagePort = event.ports[0];
-  const {
-    action,
-    dataKeyBuf,
-    nameKeyBuf,
-    nameTweakBuf,
-    inputName,
-    inputContent,
-  } = event.data as {
-    action:
-      | "prepare"
-      | "encryptContent"
-      | "decryptContent"
-      | "encryptName"
-      | "decryptName";
-    dataKeyBuf?: ArrayBuffer;
-    nameKeyBuf?: ArrayBuffer;
-    nameTweakBuf?: ArrayBuffer;
-    inputName?: string;
-    inputContent?: ArrayBuffer;
-  };
-
-  // console.debug(`worker [${workerNanoID}]: receiving action=${action}`);
-
-  if (action === "prepare") {
-    // console.debug(`worker [${workerNanoID}]: prepare: start`);
-    try {
-      if (
-        dataKeyBuf === undefined ||
-        nameKeyBuf === undefined ||
-        nameTweakBuf === undefined
-      ) {
-        // console.debug(`worker [${workerNanoID}]: prepare: no buffer??`);
-        throw Error(
-          `worker [${workerNanoID}]: prepare: internal keys not transferred to worker properly`
-        );
-      }
-      // console.debug(`worker [${workerNanoID}]: prepare: so we update`);
-      cipher.updateInternalKey(
-        new Uint8Array(dataKeyBuf),
-        new Uint8Array(nameKeyBuf),
-        new Uint8Array(nameTweakBuf)
-      );
-      port.postMessage({
-        status: "ok",
-      });
-    } catch (error) {
-      console.error(error);
-      port.postMessage({
-        status: "error",
-        error: error,
-      });
-    }
-  } else if (action === "encryptName") {
-    try {
-      if (inputName === undefined) {
-        throw Error(
-          `worker [${workerNanoID}]: encryptName: internal inputName not transferred to worker properly`
-        );
-      }
-      const outputName = await encryptNameStr(inputName);
-      // console.debug(
-      //   `worker [${workerNanoID}]: after encryptNameStr, before postMessage`
-      // );
-      port.postMessage({
-        status: "ok",
-        outputName: outputName,
-      });
-    } catch (error) {
-      console.error(`worker [${workerNanoID}]: encryptName=${inputName}`);
-      console.error(error);
-      port.postMessage({
-        status: "error",
-        error: error,
-      });
-    }
-  } else if (action === "decryptName") {
-    try {
-      if (inputName === undefined) {
-        throw Error(
-          `worker [${workerNanoID}]: decryptName: internal inputName not transferred to worker properly`
-        );
-      }
-      const outputName = await decryptNameStr(inputName);
-      // console.debug(
-      //   `worker [${workerNanoID}]: after decryptNameStr, before postMessage`
-      // );
-      port.postMessage({
-        status: "ok",
-        outputName: outputName,
-      });
-    } catch (error) {
-      console.error(`worker [${workerNanoID}]: decryptName=${inputName}`);
-      console.error(error);
-      port.postMessage({
-        status: "error",
-        error: error,
-      });
-    }
-  } else if (action === "encryptContent") {
-    try {
-      if (inputContent === undefined) {
-        throw Error(
-          `worker [${workerNanoID}]: encryptContent: internal inputContent not transferred to worker properly`
-        );
-      }
-      const outputContent = await encryptContentBuf(inputContent);
-      // console.debug(
-      //   `worker [${workerNanoID}]: after encryptContentBuf, before postMessage`
-      // );
-      port.postMessage(
-        {
-          status: "ok",
-          outputContent: outputContent,
-        },
-        [outputContent] // on worker side, we don't reuse anything so it's safe to transfer
-      );
-    } catch (error) {
-      console.error(error);
-      port.postMessage({
-        status: "error",
-        error: error,
-      });
-    }
-  } else if (action === "decryptContent") {
-    try {
-      if (inputContent === undefined) {
-        throw Error(
-          `worker [${workerNanoID}]: decryptContent: internal inputContent not transferred to worker properly`
-        );
-      }
-      const outputContent = await decryptContentBuf(inputContent);
-      // console.debug(
-      //   `worker [${workerNanoID}]: after decryptContentBuf, before postMessage`
-      // );
-      port.postMessage(
-        {
-          status: "ok",
-          outputContent: outputContent,
-        },
-        [outputContent] // on worker side, we don't reuse anything so it's safe to transfer
-      );
-    } catch (error) {
-      console.error(error);
-      port.postMessage({
-        status: "error",
-        error: error,
-      });
-    }
-  } else {
-    port.postMessage({
-      status: "error",
-      error: `worker [${workerNanoID}]: unknown action=${action}`,
-    });
+const decryptName = async (name: string): Promise<string> => {
+  const slash = name.lastIndexOf("/");
+  const last = await cipher.decryptFileName(name.slice(slash + 1));
+  if (slash < 0) {
+    return last;
   }
-});
+  const folder = name.slice(0, slash);
+  let plain = folders.get(folder);
+  if (plain === undefined) {
+    plain = await decryptName(folder);
+    folders.set(folder, plain);
+  }
+  return `${plain}/${last}`;
+};
+
+const answer = async (
+  request: CipherRequest
+): Promise<Omit<CipherAnswer, "id">> => {
+  const { action, password, name, content } = request;
+  switch (action) {
+    case "prepare":
+      await cipher.key(password!, "");
+      return {};
+    case "encryptName":
+      return { name: await cipher.encryptFileName(name!) };
+    case "decryptName":
+      return { name: await decryptName(name!) };
+    case "encryptContent":
+      return {
+        content: (await cipher.encryptData(new Uint8Array(content!), undefined))
+          .buffer as ArrayBuffer,
+      };
+    case "decryptContent":
+      return {
+        content: (await cipher.decryptData(new Uint8Array(content!)))
+          .buffer as ArrayBuffer,
+      };
+  }
+};
+
+scope.onmessage = async (event: MessageEvent<CipherRequest>) => {
+  const { id } = event.data;
+  try {
+    const a = await answer(event.data);
+    scope.postMessage(
+      { ...a, id },
+      a.content === undefined ? [] : [a.content]
+    );
+  } catch (e) {
+    scope.postMessage({ id, error: e instanceof Error ? e.message : `${e}` });
+  }
+};

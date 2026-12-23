@@ -127,6 +127,34 @@ In the A5 "mostly missing" abort, base keys skipped for a case or Unicode-normal
 accented names cannot trip it. The 20-record minimum applies to the remaining base keys. The
 empty-side abort (S3.3) is unchanged.
 
+## A17. Memory use does not grow with the size or the number of files
+The iPad app was ended by the system while it downloaded a few thousand images. Two causes: the
+cipher workers' answers came over a new `MessageChannel` for every call, and a channel that is never
+closed keeps the last buffer it carried alive, so every decrypted file stayed in memory. And the
+mobile app moves file content between its native side and the web view as base64 text, about twelve
+bytes of memory for each byte of a file.
+
+- **One cipher worker with one message handler.** Requests carry an id, buffers are transferred and
+  never copied, and nothing is created per call. One worker is as fast as several here: the network
+  and the file system are slower than the cipher.
+- **Downloads in parts.** `RemoteStore.readParts` is an optional method for files over
+  `PART_BYTES = 8 MiB`. It asks for one range at a time (`Range`, with `If-Match` on the listed
+  token), checks `Content-Range`, decrypts the part on its own (the rclone format has a tag every
+  64 KiB) and hands it on. The local store appends it to the temporary file of A1. The run compares
+  the size at the end and replaces the file only then. Equality probes compare in the same way.
+- **A smaller byte budget in the mobile app**: 24 MiB instead of 64 MiB. On an iPad-like host, eight
+  files of 40 to 100 MB took 8.7 s with it and 8.6 s with 32 MiB.
+- **A damaged answer is asked for once more.** When a file or a part cannot be decrypted, it is
+  fetched and decrypted once more before the run reports the error. The tag of the cipher finds any
+  damage, so a damaged part never reaches the vault.
+- **Fewer calls to the file system.** Folders are listed with their sizes and times in one call where
+  the app offers that, and a folder that exists is not looked up again for every file in it.
+- **The stored sync plan is compact JSON**; the export adds the white space.
+
+Measured on that host with 4,250 files, web process only: 0.7.1 peaked at 541 MB and grew with every
+file; now the peak is about 400 MB while the vault is listed, and downloading stays below 280 MB.
+One PDF of 100 MB: a peak of 1,944 MB before and 600 MB now.
+
 ## Not adopted
 - [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not
   empty on its own, so a slow loss stays recoverable. Revisit if deletion to the system trash

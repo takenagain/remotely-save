@@ -111,6 +111,8 @@ export interface EngineConstants {
   GUARD_MIN_COUNT: 10;
   /** Maximum bytes of transfers in flight. 64 MiB. */
   TRANSFER_BYTE_BUDGET: 67108864;
+  /** Larger files are downloaded in parts of this many plain bytes. 8 MiB. */
+  PART_BYTES: 8388608;
   /** Parallel HEAD/GET probes. */
   PROBE_CONCURRENCY: 16;
   /** Circuit breaker: stop starting new operations after this many consecutive failures. */
@@ -158,6 +160,8 @@ export interface SyncRunOptions {
   allowGuardOverride?: boolean;
   /** Return the full plan in the result of a real run too. Always included for dry runs. */
   includePlanInResult?: boolean;
+  /** Bytes of file content held at once by the transfers. Default TRANSFER_BYTE_BUDGET. */
+  transferByteBudget?: number;
   /** Cancellation. Checked before each operation starts. */
   signal?: AbortSignal;
 }
@@ -316,6 +320,15 @@ export interface RemoteReadResult {
   meta: RemoteObjectMeta;
 }
 
+/** What a file holds: at once, or in parts that are never all in memory. */
+export type FileContent = ArrayBuffer | AsyncIterable<ArrayBuffer>;
+
+export interface RemotePartsResult {
+  /** The content in order, in parts of PART_BYTES. Each part is fetched when it is asked for. */
+  parts: AsyncIterable<ArrayBuffer>;
+  meta: RemoteObjectMeta;
+}
+
 /**
  * Remote store port. All keys are plain vault keys. Prefix, name and content encryption, and
  * size mapping are the adapter's job (REQUIREMENTS RS1, RS2).
@@ -338,7 +351,16 @@ export interface RemoteStore {
    */
   read(key: string, opts?: { expectToken?: string }): Promise<RemoteReadResult>;
   /**
+   * Like read(), for files over PART_BYTES: memory use does not grow with the file. All parts
+   * are of one version; if it changes meanwhile, the iteration fails with "precondition".
+   */
+  readParts?(
+    key: string,
+    opts?: { expectToken?: string }
+  ): Promise<RemotePartsResult>;
+  /**
    * Single PutObject. Returns the meta of the stored object, token from the PUT response.
+   * Takes over `bytes`: the buffer may be empty afterwards.
    * AMENDMENTS-1 A9: token "" when the response carried no ETag (the engine then writes no base).
    */
   write(
@@ -374,7 +396,7 @@ export interface LocalStore {
    */
   write(
     key: string,
-    bytes: ArrayBuffer,
+    content: FileContent,
     opts: {
       mtimeMs: number;
       ctimeMs?: number;
@@ -388,7 +410,7 @@ export interface LocalStore {
    * AMENDMENTS-1 A2: store bytes as a file called `fileName` (a bare name, no folder) in the
    * trash selected by deleteToWhere. Used for remote conflict losers.
    */
-  trashBytes(fileName: string, bytes: ArrayBuffer): Promise<void>;
+  trashBytes(fileName: string, content: FileContent): Promise<void>;
   /** AMENDMENTS-1 A1: delete leftover temp files older than one hour. Real runs only. */
   removeStaleTempFiles?(): Promise<void>;
   /** Remove the folder only if it has no files and no subfolders. Returns true if removed. */

@@ -8,6 +8,7 @@ import type { EngineConstants } from "./types";
 export const ENGINE_CONSTANTS: EngineConstants = {
   GUARD_MIN_COUNT: 10,
   TRANSFER_BYTE_BUDGET: 67108864,
+  PART_BYTES: 8388608,
   PROBE_CONCURRENCY: 16,
   MAX_CONSECUTIVE_FAILURES: 10,
   MAX_PROBE_FAILURES: 50,
@@ -20,6 +21,13 @@ export const ENGINE_CONSTANTS: EngineConstants = {
 
 export const GUARD_MIN_COUNT = ENGINE_CONSTANTS.GUARD_MIN_COUNT;
 export const TRANSFER_BYTE_BUDGET = ENGINE_CONSTANTS.TRANSFER_BYTE_BUDGET;
+/**
+ * For the mobile app, which moves file content between its native side and the web view as text:
+ * a byte in flight takes up to twelve bytes of memory, and the system ends an app that uses too
+ * much.
+ */
+export const MOBILE_TRANSFER_BYTE_BUDGET = 25165824;
+export const PART_BYTES = ENGINE_CONSTANTS.PART_BYTES;
 export const PROBE_CONCURRENCY = ENGINE_CONSTANTS.PROBE_CONCURRENCY;
 export const MAX_CONSECUTIVE_FAILURES =
   ENGINE_CONSTANTS.MAX_CONSECUTIVE_FAILURES;

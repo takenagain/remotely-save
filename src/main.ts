@@ -59,6 +59,7 @@ import { ObsidianLocalStore } from "./sync/adapters/obsidianLocal";
 import type { S3RemoteStore } from "./sync/adapters/s3Remote";
 import { createS3RemoteStore } from "./sync/adapters/s3RemoteFactory";
 import { webHasher } from "./sync/adapters/webHasher";
+import { MOBILE_TRANSFER_BYTE_BUDGET } from "./sync/constants";
 import { runSync } from "./sync/engine";
 import type {
   AbortReason,
@@ -227,6 +228,7 @@ export default class RemotelySavePlugin extends Plugin {
         syncConfigDir: this.settings.syncConfigDir ?? false,
         deleteToWhere: this.settings.deleteToWhere ?? "system",
         syncHiddenFolders: toEngineSettings(this.settings).syncHiddenFolders,
+        mobile: Platform.isMobileApp,
       });
       result = await runSync(
         {
@@ -247,6 +249,9 @@ export default class RemotelySavePlugin extends Plugin {
           dryRun: triggerSource === "dry",
           allowGuardOverride: opts.allowGuardOverride === true,
           includePlanInResult: true,
+          transferByteBudget: Platform.isMobileApp
+            ? MOBILE_TRANSFER_BYTE_BUDGET
+            : undefined,
         },
         {
           onPhase: (phase) =>

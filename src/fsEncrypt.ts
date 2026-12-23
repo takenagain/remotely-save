@@ -1,5 +1,7 @@
 import type { Entity } from "./baseTypes";
 import * as rclone from "./encryptRClone";
+// @ts-ignore
+import EncryptWorker from "./encryptRClone.worker";
 import { isSpecialFolderNameToSkip } from "./misc";
 
 import cloneDeep from "lodash/cloneDeep";
@@ -36,7 +38,10 @@ export class FakeFsEncrypt extends FakeFs {
 
     if (this.password !== "") {
       // no need to init if no password
-      this.cipherRClone = new rclone.CipherRclone(password, 5);
+      this.cipherRClone = new rclone.CipherRclone(
+        password,
+        new (EncryptWorker as any)() as Worker
+      );
     }
   }
 
@@ -253,7 +258,7 @@ export class FakeFsEncrypt extends FakeFs {
 
   async closeResources() {
     if (this.cipherRClone !== undefined) {
-      this.cipherRClone.closeResources();
+      this.cipherRClone.close();
     }
   }
 
@@ -262,7 +267,7 @@ export class FakeFsEncrypt extends FakeFs {
     if (this.password === "") {
       return content;
     }
-    const res = await this.cipherRClone!.encryptContentByCallingWorker(content);
+    const res = await this.cipherRClone!.encryptContent(content);
     if (res === undefined) {
       throw Error(`cannot encrypt content`);
     }
@@ -274,7 +279,7 @@ export class FakeFsEncrypt extends FakeFs {
     if (this.password === "") {
       return content;
     }
-    const res = await this.cipherRClone!.decryptContentByCallingWorker(content);
+    const res = await this.cipherRClone!.decryptContent(content);
     if (res === undefined) {
       throw Error(`cannot decrypt content`);
     }
@@ -286,7 +291,7 @@ export class FakeFsEncrypt extends FakeFs {
     if (this.password === "") {
       return name;
     }
-    const res = await this.cipherRClone!.encryptNameByCallingWorker(name);
+    const res = await this.cipherRClone!.encryptName(name);
     if (res === undefined) {
       throw Error(`cannot encrypt name=${name}`);
     }
@@ -298,7 +303,7 @@ export class FakeFsEncrypt extends FakeFs {
     if (this.password === "") {
       return name;
     }
-    const res = await this.cipherRClone!.decryptNameByCallingWorker(name);
+    const res = await this.cipherRClone!.decryptName(name);
     if (res === undefined) {
       throw Error(`cannot decrypt name=${name}`);
     }
