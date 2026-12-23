@@ -21,6 +21,7 @@ import {
   freeSecretName,
   getSecretStore,
   hasEncryptionPassword,
+  hideSecretValues,
   isValidSecretName,
   linkSecret,
   listS3Keys,
@@ -784,6 +785,40 @@ describe("Secrets: export and import", () => {
     assert.equal(settings.s3.s3BucketName, "old-bucket");
   });
 
+  it("a link without a complete S3 key leaves the key of this device alone", () => {
+    for (const s3 of [
+      {},
+      { s3AccessKeyID: "OTHERKEYID" },
+      { s3SecretAccessKey: "other secret" },
+    ]) {
+      const link = buildSettingsLink(
+        normalizeSettings({ s3: { s3BucketName: "b", ...s3 } }),
+        "A"
+      );
+      const parsed = parseSettingsLinkText(link);
+      if (parsed.status !== "ok") throw new Error("unreachable");
+      const store = new FakeSecretStore();
+      const current = migrateSecrets(plainSettings(), store).settings;
+      const { settings, failures } = applySettingsLinkWithSecrets(
+        current,
+        parsed.result,
+        store
+      );
+      assert.deepEqual(failures, []);
+      assert.equal(settings.s3.s3KeySecretName, DEFAULT_SECRET_NAMES.s3Key);
+      const r = withResolvedSecrets(settings, store);
+      assert.equal(r.s3.s3AccessKeyID, AK);
+      assert.equal(r.s3.s3SecretAccessKey, SK);
+      assert.equal(settings.s3.s3BucketName, "b");
+      const changed = listChangedTransferableSettings(
+        settingsForImportComparison(current, store),
+        settingsForImportComparison(settings, store)
+      );
+      assert.equal(changed.includes("s3.s3AccessKeyID"), false);
+      assert.equal(changed.includes("s3.s3SecretAccessKey"), false);
+    }
+  });
+
   it("a link without a password removes it, as on the exporting device", () => {
     const storeA = new FakeSecretStore();
     const noPw = normalizeSettings({ s3: { s3BucketName: "b" } });
@@ -817,5 +852,48 @@ describe("Secrets: export and import", () => {
     assert.equal(settings.passwordSecretName, "");
     assert.equal(settings.s3.s3SecretAccessKey, SK);
     assert.equal(withResolvedSecrets(settings, undefined).password, PW);
+  });
+});
+
+describe("Secrets: settings shown for debugging", () => {
+  it("hides every secret value and keeps the rest", () => {
+    const raw = {
+      s3: {
+        s3Endpoint: "s3.example.invalid",
+        s3AccessKeyID: AK,
+        s3SecretAccessKey: SK,
+        s3KeySecretName: "remotely-save-s3",
+      },
+      password: PW,
+      passwordSecretName: "remotely-save-vault-password",
+      // kept from upstream's settings file
+      dropbox: { accessToken: "t1", refreshToken: "t2", accountID: "me" },
+      webdav: { username: "me", password: "t3" },
+      pro: [{ refreshToken: "t4" }],
+      concurrency: 5,
+      syncOnSaveAfterMilliseconds: null,
+    };
+    const before = JSON.stringify(raw);
+    const shown = hideSecretValues(raw) as any;
+    assert.equal(JSON.stringify(raw), before, "must not change its input");
+    const text = JSON.stringify(shown);
+    for (const value of [AK, SK, PW, "t1", "t2", "t3", "t4"]) {
+      assert.equal(text.includes(JSON.stringify(value)), false, value);
+    }
+    assert.equal(shown.s3.s3Endpoint, "s3.example.invalid");
+    assert.equal(shown.s3.s3KeySecretName, "remotely-save-s3");
+    assert.equal(shown.passwordSecretName, "remotely-save-vault-password");
+    assert.equal(shown.dropbox.accountID, "me");
+    assert.equal(shown.concurrency, 5);
+    assert.equal(shown.syncOnSaveAfterMilliseconds, null);
+  });
+
+  it("shows that a secret is not set", () => {
+    assert.deepEqual(hideSecretValues({ password: "", s3AccessKeyID: "" }), {
+      password: "",
+      s3AccessKeyID: "",
+    });
+    assert.equal(hideSecretValues(undefined), undefined);
+    assert.equal(hideSecretValues(null), null);
   });
 });

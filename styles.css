@@ -265,19 +265,6 @@ p.remotely-save-path-code {
   font-weight: var(--font-semibold, 600);
 }
 
-.remotely-save-password-toggle {
-  display: inline-flex;
-  align-items: center;
-  cursor: pointer;
-  padding: 0 var(--size-2-2, 4px);
-  color: var(--icon-color, inherit);
-}
-
-.remotely-save-password-toggle svg {
-  width: var(--icon-s, 16px);
-  height: var(--icon-s, 16px);
-}
-
 /* Collapsible groups of advanced settings (<details>, closed by default) */
 
 .remotely-save-group {

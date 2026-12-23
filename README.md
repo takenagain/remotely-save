@@ -62,9 +62,10 @@ You need Obsidian 1.11.4 or newer, on every device.
   `.obsidian/plugins/remotely-save/` in your vault, then enable the plugin.
 
 **Coming from upstream?** Do a last sync on every device with the old version first. A bucket that
-is not encrypted, or encrypted with RClone Crypt, is used as it is: nothing is uploaded again. A
-bucket encrypted with the old OpenSSL method cannot be read. For that one, choose a new remote path
-prefix and sync again from a device that has all your files.
+is encrypted with RClone Crypt is used as it is: files that are already in it are not uploaded again.
+A bucket that is not encrypted, or that was encrypted with the old OpenSSL method, is refused, and
+nothing in it is changed. In that case, choose a new remote path prefix and sync again from a device
+that has all your files.
 
 ## Set-up
 
@@ -88,8 +89,9 @@ To set up another device, use the **Export or import settings** icon next to the
 It copies the settings, the key and the password with a link or a QR code: see
 [Export and import settings](./docs/import_export_some_settings.md).
 
-To read what a setting does, hover over the "?" next to it, or tap it. The list **Ignore paths**
-checks each pattern while you type, and shows how many files on this device it covers and which ones.
+To read what a setting does, hover over the "?" next to it, or tap it. The list **Ignore paths
+(regex)** checks each pattern while you type, and shows how many files on this device it covers and
+which ones.
 
 ## What the sync engine does
 
@@ -100,23 +102,24 @@ checks each pattern while you type, and shows how many files on this device it c
   sync history, makes the next sync a *first sync*. A new S3 key does not.
 - **First sync never deletes.** Files that are equal on both sides are adopted without any
   transfer. Where a file differs and has no history, the bucket's version is kept and this
-  device's version goes to the trash.
+  device's version goes to the trash. In push mode such a file is skipped.
 - **Conflicts** (both sides changed): the newer file wins (or the larger one, if configured); the
   losing local version goes to the trash, and a losing bucket version is copied to the local
   trash before it is overwritten.
 - **Safety stops**: a mass-change guard (default 10%) stops a sync that would overwrite or delete
   too many files; a manual sync then offers to run once anyway. A sync also stops, without
   override, when one side looks empty or mostly missing although it synced before, and when an
-  entry in **Ignore paths** is not a valid regular expression.
+  entry in **Ignore paths (regex)** is not a valid regular expression.
 - **Deletions** on this device go to the system trash or Obsidian's `.trash` folder, as set.
 - **Encryption**: the RClone Crypt format. An unencrypted marker object next to the prefix (for
   prefix `vault/` the object `vault.remotely-save.json`) records that the remote is encrypted and
   how, so a wrong or missing password stops the sync instead of corrupting the bucket.
 - **Never synced**: this plugin's own folder (settings, device id, code), workspace files,
-  `.git`, `node_modules`, system files such as `.DS_Store` and, unless enabled, the config folder
-  and other hidden folders.
-- **Automatic syncs**: every few minutes, once after start-up, and after saving a file. They only
-  run while Obsidian is open, and they report problems in the status bar only.
+  `.git`, `node_modules` and system files such as `.DS_Store`. The config folder and all other files
+  and folders with a name that starts with a dot are only synced if you turn them on.
+- **Automatic syncs**: every few minutes, once after start-up, and after saving a file. All three are
+  off by default. They only run while Obsidian is open, and they report problems in the status bar
+  only.
 - **Dry run**: "start sync (dry run only)" plans without changing anything. Export the plan with the
   "export sync plans" commands.
 

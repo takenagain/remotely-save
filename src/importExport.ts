@@ -8,7 +8,7 @@
  * - `d` is base64url (no padding) of the UTF-8 JSON of the transferable
  *   settings that differ from their defaults. On import, every transferable
  *   setting missing from `d` is reset to its default, so the result is the
- *   same as on the exporting device.
+ *   same as on the exporting device. Only a missing S3 key resets nothing.
  * - `from` is the exporting vault's name, shown before importing. It is not
  *   called `vault` on purpose: Obsidian reads `vault` to choose which vault
  *   opens the link, so a different vault name on the other device would stop
@@ -240,11 +240,22 @@ export const parseSettingsLinkText = (
   return parseSettingsLink(params);
 };
 
-/** Whether a link sets (or, for version 2, resets) the S3 key. */
-const linkSetsS3Key = (link: SettingsLinkContent) =>
-  link.version === 2 ||
-  (isRecord(link.data.s3) &&
-    ("s3AccessKeyID" in link.data.s3 || "s3SecretAccessKey" in link.data.s3));
+const S3_KEY_PARTS: readonly TransferableS3Key[] = [
+  "s3AccessKeyID",
+  "s3SecretAccessKey",
+];
+
+/**
+ * Whether a link sets the S3 key. A link without one, or with only half of it,
+ * leaves the key of this device alone: it is no use to anyone without a key.
+ */
+const linkSetsS3Key = (link: SettingsLinkContent) => {
+  const { s3 } = link.data;
+  return (
+    isRecord(s3) &&
+    S3_KEY_PARTS.every((key) => typeof s3[key] === "string" && s3[key] !== "")
+  );
+};
 
 /** Whether a link sets (or, for version 2, resets) the encryption password. */
 const linkSetsPassword = (link: SettingsLinkContent) =>
@@ -263,7 +274,8 @@ export const applySettingsLink = (
   link: SettingsLinkContent
 ): RemotelySavePluginSettings => {
   const settings = cloneDeep(current);
-  if (linkSetsS3Key(link)) {
+  const setsS3Key = linkSetsS3Key(link);
+  if (setsS3Key) {
     linkSecret(settings, "s3Key", "");
   }
   if (linkSetsPassword(link)) {
@@ -283,6 +295,9 @@ export const applySettingsLink = (
     }
   }
   for (const key of TRANSFERABLE_S3_KEYS) {
+    if (!setsS3Key && S3_KEY_PARTS.includes(key)) {
+      continue;
+    }
     if (key in dataS3) {
       nextS3[key] = dataS3[key];
     } else if (link.version === 2) {

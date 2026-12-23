@@ -1,7 +1,4 @@
-import {
-  Cipher as CipherRCloneCryptPack,
-  encryptedSize,
-} from "@fyears/rclone-crypt";
+import { Cipher as CipherRCloneCryptPack } from "@fyears/rclone-crypt";
 
 // @ts-ignore
 import EncryptWorker from "./encryptRClone.worker";
@@ -12,7 +9,6 @@ interface RecvMsg {
   outputContent?: ArrayBuffer;
   error?: any;
 }
-
 
 export class CipherRclone {
   readonly password: string;

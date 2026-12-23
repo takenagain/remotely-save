@@ -32,6 +32,7 @@ import { S3KeyModal, type S3KeyModalView } from "./s3KeyModal";
 import {
   SecretResolutionError,
   decodeS3Key,
+  hideSecretValues,
   listS3Keys,
   maskKeyId,
   resolveS3Key,
@@ -65,6 +66,8 @@ interface SettingsContext {
   refresh: () => void;
   /** Run when the tab is closed or rendered again, to save what is still being edited. */
   onLeave: (callback: () => void) => void;
+  /** To be called when a setting of the connection changes: the last check says nothing any more. */
+  connectionChanged: () => void;
 }
 
 /** Class for rows whose control is a text field: full width on narrow screens. */
@@ -204,10 +207,23 @@ const renderHeader = (ctx: SettingsContext, parent: HTMLElement) => {
     statusEl.dataset.state = state;
     statusEl.setText(t(text));
   };
+  let runs = 0;
+  ctx.connectionChanged = () => {
+    runs++; // a check that is still running says nothing either
+    errorEl.hide();
+    check.setIcon("plug-zap").setDisabled(false);
+    delete checkEl.dataset.state;
+    delete statusEl.dataset.state;
+    statusEl.setText("");
+  };
   check.onClick(async () => {
+    const run = ++runs;
     errorEl.hide();
     showState("running", "loader-circle", "settings_check_running");
     const error = await checkConnectivity(ctx);
+    if (run !== runs) {
+      return;
+    }
     if (error === undefined) {
       showState("ok", "circle-check", "settings_check_ok");
     } else {
@@ -260,6 +276,7 @@ const renderS3ConnectionSection = (
           .setValue(get())
           .onChange(async (value) => {
             set(value.trim());
+            ctx.connectionChanged();
             await plugin.saveSettings();
           });
       });
@@ -474,24 +491,9 @@ const renderScheduleSettings = (ctx: SettingsContext, parent: HTMLElement) => {
     dropdown
       .setValue(`${plugin.settings.autoRunEveryMilliseconds}`)
       .onChange(async (val: string) => {
-        const realVal = Number.parseInt(val);
-        plugin.settings.autoRunEveryMilliseconds = realVal;
+        plugin.settings.autoRunEveryMilliseconds = Number.parseInt(val);
         await plugin.saveSettings();
-        if (
-          (realVal === undefined || realVal === null || realVal <= 0) &&
-          plugin.autoRunIntervalID !== undefined
-        ) {
-          // clear
-          window.clearInterval(plugin.autoRunIntervalID);
-          plugin.autoRunIntervalID = undefined;
-        } else if (realVal !== undefined && realVal !== null && realVal > 0) {
-          const intervalID = window.setInterval(() => {
-            console.info("auto run from settings.ts");
-            plugin.syncRun("auto");
-          }, realVal);
-          plugin.autoRunIntervalID = intervalID;
-          plugin.registerInterval(intervalID);
-        }
+        plugin.enableAutoSyncIfSet();
       });
   });
 
@@ -648,6 +650,7 @@ const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       .setValue(s3.forcePathStyle ? "pathStyle" : "virtualHostedStyle")
       .onChange(async (val: string) => {
         s3.forcePathStyle = val === "pathStyle";
+        ctx.connectionChanged();
         await plugin.saveSettings();
       });
   });
@@ -664,6 +667,7 @@ const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
         .setValue(s3.reverseProxyNoSignUrl ?? "")
         .onChange(async (value) => {
           s3.reverseProxyNoSignUrl = value.trim();
+          ctx.connectionChanged();
           await plugin.saveSettings();
         })
     );
@@ -932,7 +936,16 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       placeholder: ".folder",
       addText: t("settings_synchiddenfolders_add"),
       emptyText: t("settings_synchiddenfolders_empty"),
-      check: checkHiddenFolder,
+      check: (name, keys) =>
+        checkHiddenFolder(
+          name,
+          // the files of a folder are only known once it is saved
+          asHiddenFolderList(plugin.settings.syncHiddenFolders).includes(
+            asHiddenFolderList([name])[0]
+          )
+            ? keys
+            : undefined
+        ),
       describeError: () => t("settings_synchiddenfolders_invalid"),
       save: async (values) => {
         plugin.settings.syncHiddenFolders = asHiddenFolderList(values);
@@ -975,7 +988,7 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     button.setButtonText(t("settings_outputsettingsconsole_button"));
     button.onClick(async () => {
       const c = messyConfigToNormal(await plugin.loadData());
-      console.info(c);
+      console.info(hideSecretValues(c));
       new Notice(t("settings_outputsettingsconsole_notice"));
     });
   });
@@ -1182,6 +1195,7 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
       t: (x: TransItemType, vars?: any) => this.plugin.i18n.t(x, vars),
       refresh: () => this.display(),
       onLeave: (callback) => this.leaveCallbacks.push(callback),
+      connectionChanged: () => {}, // set by renderHeader()
     };
 
     renderHeader(ctx, containerEl);

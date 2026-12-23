@@ -89,7 +89,7 @@ describe("sync/identity: canonicalIdentity (T-HI-01)", () => {
     assert.equal(raw({ password: "" }).encryption, "none");
     assert.equal(raw({ password: "" , encryptionMethod: "unknown" }).encryption, "none");
     assert.equal(raw().encryption, "rclone-base64");
-    assert.throws(() => raw({ encryptionMethod: "openssl-base64" }), /unknown/);
+    assert.throws(() => raw({ encryptionMethod: "something-else" }), /unknown/);
   });
 
   it("the identity carries no secret", () => {

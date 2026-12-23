@@ -55,11 +55,19 @@ Before anything changes, the import dialog "Import settings?" shows:
 
 Click **Import** to apply the settings, or **Go Back** to cancel. After the import, Remotely Save shows a notice that the settings are imported.
 
-If this device already has notes, set **Sync mode** to **Pull** for the first sync. A bidirectional first sync can overwrite newer copies on your other devices.
+If this device already has notes, the first sync compares them with the bucket:
+
+- Files that are the same are left alone.
+- Where a file differs, the bucket's version is kept, and this device's version goes to the trash. In **Push** mode such a file is skipped.
+- Files that are only on this device are uploaded. In **Pull** mode nothing is uploaded.
 
 ## Where the key and the password are stored
 
 The imported S3 key and encryption password are stored in the keychain of the receiving device (Obsidian's keychain). If that keychain is not available, they stay in the plugin's data file on that device.
+
+An import never overwrites a secret that is already in that keychain. If the name is taken by another value, the imported secret gets a new name, for example `remotely-save-s3-2`, and the plugin uses that one.
+
+If the link has no S3 key, because none was set on the exporting device, the receiving device keeps its own.
 
 ## Errors
 

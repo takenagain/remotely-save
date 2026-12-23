@@ -11,7 +11,9 @@ import type RemotelySavePlugin from "./main"; // unavoidable
 import {
   DEFAULT_SECRET_NAMES,
   type SecretStore,
+  chooseSecretName,
   decodeS3Key,
+  encodeS3Key,
   freeSecretName,
   isValidSecretName,
   linkSecret,
@@ -19,7 +21,7 @@ import {
   maskKeyId,
   writeS3Key,
 } from "./secrets";
-import { wrapTextWithPasswordHide } from "./settingsPasswordField";
+import { hideTextValue } from "./settingsPasswordField";
 
 /** "choose": the saved S3 keys; "add": a new one; "edit": the one with this name. */
 export type S3KeyModalView =
@@ -148,7 +150,12 @@ export class S3KeyModal extends Modal {
         if (!isValidSecretName(name)) {
           return this.t("s3key_error_name");
         }
-        if (freeSecretName(store, name) !== name) {
+        // Not taken when it holds this very key: Save was clicked twice.
+        const value = encodeS3Key({
+          accessKeyId: keyId,
+          secretAccessKey: secret,
+        });
+        if (chooseSecretName(store, name, value).name !== name) {
           return this.t("s3key_error_taken", { name });
         }
       }
@@ -240,7 +247,10 @@ export class S3KeyModal extends Modal {
       .setDesc(this.t("s3key_secret_desc"))
       .setClass("remotely-save-wide")
       .addText((text) => {
-        wrapTextWithPasswordHide(text);
+        hideTextValue(text, {
+          show: this.t("s3key_secret_show"),
+          hide: this.t("s3key_secret_hide"),
+        });
         if (before !== undefined) {
           text.setPlaceholder(this.t("s3key_secret_unchanged"));
         }

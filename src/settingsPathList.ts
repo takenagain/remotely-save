@@ -30,6 +30,8 @@ const RECHECK_DELAY_MS = 250;
 export class LocalFileIndex {
   /** undefined until loaded, or when the files could not be listed. */
   keys: string[] | undefined;
+  failed = false;
+  private runs = 0;
   private readonly listeners: (() => void)[] = [];
 
   constructor(private readonly load: () => Promise<string[]>) {}
@@ -39,12 +41,19 @@ export class LocalFileIndex {
   }
 
   async refresh() {
+    const run = ++this.runs;
+    let keys: string[] | undefined;
     try {
-      this.keys = await this.load();
+      keys = await this.load();
     } catch (e) {
       console.error(e);
-      this.keys = undefined;
     }
+    if (run !== this.runs) {
+      // started again since, after a change of the settings
+      return;
+    }
+    this.keys = keys;
+    this.failed = keys === undefined;
     for (const listener of this.listeners) {
       listener();
     }
@@ -367,7 +376,7 @@ export class PathListEditor {
     setIcon(row.stateEl, "circle-check");
     row.stateEl.setAttribute("aria-label", t("pathlist_state_ok"));
     if (matches === undefined) {
-      row.countEl.setText("…");
+      row.countEl.setText(this.options.index.failed ? "" : "…");
     } else if (matches.length === 0) {
       row.countEl.setText(fileCountText(t, 0));
     } else {
@@ -383,17 +392,19 @@ export class PathListEditor {
   }
 
   private renderSummary() {
-    const { index, emptyText, summarize } = this.options;
+    const { t, index, emptyText, summarize } = this.options;
     const total = index.keys?.length;
-    this.summaryEl.setText(
-      this.rows.length === 0
-        ? emptyText
-        : summarize !== undefined && total !== undefined
-          ? summarize(
-              this.rows.map((r) => r.check),
-              total
-            )
-          : ""
-    );
+    let text = "";
+    if (this.rows.length === 0) {
+      text = emptyText;
+    } else if (index.failed) {
+      text = t("pathlist_failed");
+    } else if (summarize !== undefined && total !== undefined) {
+      text = summarize(
+        this.rows.map((r) => r.check),
+        total
+      );
+    }
+    this.summaryEl.setText(text);
   }
 }

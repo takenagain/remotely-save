@@ -329,6 +329,21 @@ describe("sync/scenario: encryption settings (T-SC-07, A3, A14)", () => {
     assertAbortedClean(await sync(A), "config_invalid");
   });
 
+  for (const mode of ["bidirectional", "pull", "push"] as SyncMode[]) {
+    it(`a password is set, but the remote is not in the RClone Crypt format, ${mode}: abort, nothing changes`, async () => {
+      const w = new World({ marker: false });
+      w.bucket.seed("a.md", "theirs");
+      const A = w.device("A", { remote: { encryption: "rclone-base64", password: "pw" } });
+      A.local.put("a.md", "mine");
+      A.local.put("only-here.md", "l");
+      assertAbortedClean(await sync(A, { mode }), "decrypt_failed");
+      assert.equal(w.bucket.marker, null);
+      assert.deepEqual(w.bucket.liveKeys(), ["a.md"]);
+      assert.equal(w.bucket.content("a.md"), "theirs");
+      assert.equal(A.local.content("a.md"), "mine");
+    });
+  }
+
   it("empty remote without marker: the marker is written, then the sync runs", async () => {
     const w = new World({ encryption: "rclone-base64", password: "pw", marker: false });
     const A = w.device("A");

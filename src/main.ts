@@ -858,20 +858,20 @@ export default class RemotelySavePlugin extends Plugin {
     this.vaultRandomID = vaultRandomID;
   }
 
+  /** Starts the timer of the automatic syncs as it is set now, in place of a running one. */
   enableAutoSyncIfSet() {
-    if (
-      this.settings.autoRunEveryMilliseconds !== undefined &&
-      this.settings.autoRunEveryMilliseconds !== null &&
-      this.settings.autoRunEveryMilliseconds > 0
-    ) {
-      this.app.workspace.onLayoutReady(() => {
-        const intervalID = window.setInterval(() => {
-          this.syncRun("auto");
-        }, this.settings.autoRunEveryMilliseconds);
-        this.autoRunIntervalID = intervalID;
-        this.registerInterval(intervalID);
-      });
-    }
+    this.app.workspace.onLayoutReady(() => {
+      window.clearInterval(this.autoRunIntervalID);
+      this.autoRunIntervalID = undefined;
+      const every = this.settings.autoRunEveryMilliseconds ?? -1;
+      if (every > 0) {
+        this.autoRunIntervalID = this.registerInterval(
+          window.setInterval(() => {
+            this.syncRun("auto");
+          }, every)
+        );
+      }
+    });
   }
 
   enableInitSyncIfSet() {

@@ -543,3 +543,33 @@ export const removeLegacyS3Secrets = (
   dropLegacyS3Names(next);
   return { settings: next, changed: true };
 };
+
+////////////////////////////////////////////////////////////////////////////////
+// Showing settings
+////////////////////////////////////////////////////////////////////////////////
+
+/** Names of settings with a secret value, also those of upstream's other services. */
+const SECRET_KEY = /password|secret|token|credential|accesskey/i;
+/** Settings that only name a secret in the keychain. */
+const SECRET_NAME_KEY = /SecretName$/;
+
+/** A copy of anything read from the settings file, for logs: secret values become "(hidden)". */
+export const hideSecretValues = (x: unknown): unknown => {
+  if (Array.isArray(x)) {
+    return x.map(hideSecretValues);
+  }
+  if (typeof x !== "object" || x === null) {
+    return x;
+  }
+  return Object.fromEntries(
+    Object.entries(x).map(([key, value]) => [
+      key,
+      typeof value === "string" &&
+      value !== "" &&
+      SECRET_KEY.test(key) &&
+      !SECRET_NAME_KEY.test(key)
+        ? "(hidden)"
+        : hideSecretValues(value),
+    ])
+  );
+};
