@@ -38,6 +38,10 @@ export const BYTE_COMPARE_MAX = ENGINE_CONSTANTS.BYTE_COMPARE_MAX;
 export const WATCHDOG_STALL_MS = ENGINE_CONSTANTS.WATCHDOG_STALL_MS;
 export const REPEATED_SKIP_WARN_RUNS = ENGINE_CONSTANTS.REPEATED_SKIP_WARN_RUNS;
 
+/** A11: how long a request may take: a minute, and one second for every 64 KiB of its body. */
+export const requestTimeoutMs = (bodyBytes: number) =>
+  60_000 + Math.ceil(bodyBytes / (64 * 1024)) * 1000;
+
 /** A3: plain name whose encryption is stored in the encryption marker. */
 export const MARKER_CHECK_NAME = "remotely-save-check";
 /** A3: suffix of the marker key, next to the prefix. */

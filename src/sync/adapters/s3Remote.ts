@@ -31,7 +31,7 @@ import {
   normalizeEtag,
   sameToken,
 } from "../classify";
-import { MARKER_CHECK_NAME, PART_BYTES } from "../constants";
+import { MARKER_CHECK_NAME, PART_BYTES, requestTimeoutMs } from "../constants";
 import { SyncError } from "../errors";
 import { canonicalIdentity, canonicalPrefix, markerKey } from "../identity";
 import { runPool } from "../pool";
@@ -70,10 +70,6 @@ export interface S3RemoteDeps {
 }
 
 const NAME_DECRYPT_CONCURRENCY = 32;
-
-/** A11: every request gets this long, plus one second per MIN_THROUGHPUT bytes of body. */
-const REQUEST_TIMEOUT_MS = 60_000;
-const MIN_THROUGHPUT = 64 * 1024;
 
 /**
  * An encrypted file: a header of 8 magic bytes and a nonce of 24, then blocks of 64 KiB that
@@ -298,8 +294,7 @@ export class S3RemoteStore implements RemoteStore {
     bodyBytes = 0,
     signal?: AbortSignal
   ): Promise<T> {
-    const ms =
-      REQUEST_TIMEOUT_MS + Math.ceil(bodyBytes / MIN_THROUGHPUT) * 1000;
+    const ms = requestTimeoutMs(bodyBytes);
     const ctl = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {

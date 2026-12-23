@@ -775,6 +775,28 @@ describe("Engine impl: runSync end to end", () => {
     assert.ok(alive! <= 1, `${alive} of 20 compared files are still in memory`);
   });
 
+  it("A11: a large upload may take as long as its request, without a sign of progress", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("big.pdf", "a".repeat(40 << 20));
+    const write = remote.write.bind(remote);
+    remote.write = async (key, bytes, opts) => {
+      clock.advance(600_000);
+      await new Promise((r) => setTimeout(r, 10));
+      return await write(key, bytes, opts);
+    };
+    const realSetInterval = globalThis.setInterval;
+    (globalThis as any).setInterval = (fn: () => void) =>
+      realSetInterval(fn, 1);
+    try {
+      const r = await sync(A);
+      assert.equal(r.status, "ok", r.abortReason);
+    } finally {
+      globalThis.setInterval = realSetInterval;
+    }
+  });
+
   it("A11: a run without progress for 5 minutes is stopped and the lock released", async () => {
     const clock = new FakeClock();
     const remote = new MemRemote(clock);

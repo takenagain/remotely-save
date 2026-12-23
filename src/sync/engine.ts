@@ -5,7 +5,11 @@
  */
 
 import { classify, isFirstSync } from "./classify";
-import { REPEATED_SKIP_WARN_RUNS, WATCHDOG_STALL_MS } from "./constants";
+import {
+  REPEATED_SKIP_WARN_RUNS,
+  WATCHDOG_STALL_MS,
+  requestTimeoutMs,
+} from "./constants";
 import { errorKind, errorMessage } from "./errors";
 import { executePlan, remotePart } from "./execute";
 import { identityHash } from "./identity";
@@ -22,6 +26,7 @@ import type {
   LocalListing,
   OpFailure,
   PlanAction,
+  PlanItem,
   RemoteCapabilities,
   RemoteIdentity,
   RemoteListing,
@@ -91,7 +96,8 @@ export const runSync: RunSyncFn = async (
   running.add(ctx.vaultId);
 
   // A11 watchdog: a run without progress for WATCHDOG_STALL_MS is abandoned. No new operation
-  // starts after that, and the lock is released.
+  // starts after that, and the lock is released. An upload shows no progress before its end, so
+  // it gets the time of its request as well.
   const internal = new AbortController();
   const outer = options.signal;
   const onOuterAbort = () => internal.abort();
@@ -102,20 +108,27 @@ export const runSync: RunSyncFn = async (
   let lastProgress = ports.clock.now();
   let executing = false;
   let abandoned = false;
-  const touch = () => {
-    lastProgress = ports.clock.now();
+  let patience = WATCHDOG_STALL_MS;
+  const watchdog: Watchdog = {
+    touch: () => {
+      lastProgress = ports.clock.now();
+    },
+    expectUpload: (size) => {
+      patience = WATCHDOG_STALL_MS + requestTimeoutMs(size);
+    },
+    isAbandoned: () => abandoned,
   };
   let timer: ReturnType<typeof setInterval> | undefined;
   const stalled = new Promise<SyncResult>((resolve) => {
     timer = setInterval(() => {
-      if (ports.clock.now() - lastProgress > WATCHDOG_STALL_MS) {
+      if (ports.clock.now() - lastProgress > patience) {
         abandoned = true;
         internal.abort();
         resolve({
           ...emptyResult(settings, startedAtMs),
           status: executing ? "partial" : "aborted",
           abortReason: "stalled",
-          abortDetail: `no progress for ${WATCHDOG_STALL_MS / 60000} minutes`,
+          abortDetail: `no progress for ${Math.floor(patience / 60000)} minutes`,
           durationMs: ports.clock.now() - startedAtMs,
         });
       }
@@ -124,14 +137,14 @@ export const runSync: RunSyncFn = async (
   });
   const wrapped: SyncCallbacks = {
     onPhase: (p) => {
-      touch();
+      watchdog.touch();
       if (p === "executing") {
         executing = true;
       }
       callbacks?.onPhase?.(p);
     },
     onProgress: (p) => {
-      touch();
+      watchdog.touch();
       callbacks?.onProgress?.(p);
     },
     onWarning: (w) => callbacks?.onWarning?.(w),
@@ -146,8 +159,7 @@ export const runSync: RunSyncFn = async (
         { ...options, signal: internal.signal },
         wrapped,
         startedAtMs,
-        touch,
-        () => abandoned
+        watchdog
       ),
       stalled,
     ]);
@@ -158,6 +170,13 @@ export const runSync: RunSyncFn = async (
   }
 };
 
+interface Watchdog {
+  touch: () => void;
+  /** `size` is that of the largest upload to come, in bytes. */
+  expectUpload: (size: number) => void;
+  isAbandoned: () => boolean;
+}
+
 const runLocked = async (
   ports: EnginePorts,
   settings: EngineSettings,
@@ -165,8 +184,7 @@ const runLocked = async (
   options: SyncRunOptions,
   callbacks: SyncCallbacks,
   startedAtMs: number,
-  touch: () => void,
-  isAbandoned: () => boolean
+  watchdog: Watchdog
 ): Promise<SyncResult> => {
   const { local, remote, history, clock, hasher } = ports;
   const mode = settings.syncDirection;
@@ -306,7 +324,7 @@ const runLocked = async (
   if (signal?.aborted) {
     return abort("cancelled");
   }
-  touch();
+  watchdog.touch();
 
   // A3: without a marker, only an empty remote or a legacy rclone remote whose names all
   // decrypt to safe paths may be synced.
@@ -395,7 +413,7 @@ const runLocked = async (
   const probes = await runProbes(requests, keys, ports, {
     signal,
     transferByteBudget: options.transferByteBudget,
-    onActivity: touch,
+    onActivity: watchdog.touch,
     adopt: real
       ? async (s, r) => {
           await history.apply(ctx.vaultId, [
@@ -509,6 +527,11 @@ const runLocked = async (
   }
 
   phase("executing");
+  const uploads = thePlan.items.filter((x) => x.group === "G1");
+  if (uploads.length > 0) {
+    const size = (x: PlanItem) => x.expectLocal?.size ?? 0;
+    watchdog.expectUpload(uploads.reduce((n, x) => Math.max(n, size(x)), 0));
+  }
   const prunedKeys = filtered.skipped
     .filter((s) => s.pruneBase && s.sources.includes("base"))
     .map((s) => s.key);
@@ -523,7 +546,7 @@ const runLocked = async (
     adoptedKeys,
     signal,
     callbacks,
-    onActivity: touch,
+    onActivity: watchdog.touch,
   });
   for (const w of exec.warnings) {
     warn(w);
@@ -554,7 +577,7 @@ const runLocked = async (
     result.abortReason = "too_many_failures";
   }
   const clean = result.status === "ok" && runtimeSkips.length === 0;
-  if (isAbandoned()) {
+  if (watchdog.isAbandoned()) {
     // The watchdog already reported this run and released the lock: write nothing more.
     return finish();
   }

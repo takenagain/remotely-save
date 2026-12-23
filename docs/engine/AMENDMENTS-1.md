@@ -95,7 +95,8 @@ which lags behind writes. This also covers the config folder, which the cache do
 Always use the Obsidian `requestUrl` based HTTP handler (`ObsHttpHandler`), whatever the old
 `bypassCorsLocally` value was; the setting is dropped. Give every request a timeout (60 s, or
 proportionally longer for large bodies), and add a run-level watchdog that releases the run lock and
-reports an error if a run makes no progress for 5 minutes.
+reports an error if a run makes no progress for 5 minutes. An upload shows no progress before its
+end, so while a plan is carried out, the time that its largest upload may take comes on top.
 
 ## A12. Never sync this plugin's own folder [13]
 Skip the whole `<configDir>/plugins/<pluginId>/` folder (code, settings, device id), not just
