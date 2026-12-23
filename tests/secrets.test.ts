@@ -1,15 +1,6 @@
 import { strict as assert } from "assert";
 
 import {
-  applySettingsLink,
-  applySettingsLinkWithSecrets,
-  buildSettingsLink,
-  getExportableSettings,
-  listChangedTransferableSettings,
-  parseSettingsLinkText,
-  settingsForImportComparison,
-} from "../src/importExport";
-import {
   DEFAULT_SECRET_NAMES,
   LEGACY_S3_SECRET_NAMES,
   type S3Key,
@@ -24,6 +15,7 @@ import {
   hideSecretValues,
   isValidSecretName,
   linkSecret,
+  listMissingSecrets,
   listS3Keys,
   maskKeyId,
   migrateSecrets,
@@ -612,14 +604,23 @@ describe("Secrets: resolution", () => {
     assert.equal(resolvePassword(normalizeSettings({}), undefined), "");
   });
 
-  it("can count unreadable secrets as empty, for comparisons only", () => {
+  it("lists the secrets this device still needs", () => {
+    const store = new FakeSecretStore();
+    // no S3 key at all is always one; no password means no encryption
+    assert.deepEqual(listMissingSecrets(normalizeSettings({}), store), [
+      "s3Key",
+    ]);
     const s = normalizeSettings({
-      passwordSecretName: "gone",
-      s3: { s3KeySecretName: "gone-too" },
+      passwordSecretName: "my-password",
+      s3: { s3KeySecretName: "my-key" },
     });
-    const r = withResolvedSecrets(s, new FakeSecretStore(), "empty");
-    assert.equal(r.password, "");
-    assert.equal(r.s3.s3AccessKeyID, "");
+    assert.deepEqual(listMissingSecrets(s, store), ["s3Key", "password"]);
+    store.setSecret("my-password", PW);
+    assert.deepEqual(listMissingSecrets(s, store), ["s3Key"]);
+    store.setSecret("my-key", encodeS3Key(KEY));
+    assert.deepEqual(listMissingSecrets(s, store), []);
+    // still in the settings: not missing either
+    assert.deepEqual(listMissingSecrets(plainSettings(), undefined), []);
   });
 
   it("tells a key that was never set from one that cannot be read", () => {
@@ -631,227 +632,6 @@ describe("Secrets: resolution", () => {
     // a named one is left to resolveS3Key(), which says what is wrong with it
     s.s3.s3KeySecretName = "gone";
     assertS3KeySet(s, store);
-  });
-});
-
-describe("Secrets: export and import", () => {
-  const exportFromDeviceA = () => {
-    const storeA = new FakeSecretStore();
-    const settingsA = migrateSecrets(plainSettings(), storeA).settings;
-    const link = buildSettingsLink(
-      getExportableSettings(settingsA, storeA),
-      "Vault A"
-    );
-    const parsed = parseSettingsLinkText(link);
-    assert.equal(parsed.status, "ok");
-    if (parsed.status !== "ok") throw new Error("unreachable");
-    return { storeA, settingsA, link, parsed: parsed.result };
-  };
-
-  it("exports the secret values, not the names, in the format of version 0.6", () => {
-    const { parsed } = exportFromDeviceA();
-    const data = parsed.data as any;
-    assert.equal(data.password, PW);
-    assert.equal(data.s3.s3AccessKeyID, AK);
-    assert.equal(data.s3.s3SecretAccessKey, SK);
-    assert.equal("passwordSecretName" in data, false);
-    assert.equal("s3KeySecretName" in data.s3, false);
-  });
-
-  it("refuses to export when a secret cannot be read", () => {
-    const store = new FakeSecretStore();
-    const s = migrateSecrets(plainSettings(), store).settings;
-    store.map.delete("remotely-save-s3");
-    assert.throws(() => getExportableSettings(s, store), reasonIs("missing"));
-  });
-
-  it("round-trips: the receiving device stores the values in its keychain", () => {
-    const { parsed } = exportFromDeviceA();
-    const storeB = new FakeSecretStore();
-    const { settings, failures } = applySettingsLinkWithSecrets(
-      normalizeSettings({}),
-      parsed,
-      storeB
-    );
-    assert.deepEqual(failures, []);
-    assert.equal(settings.password, "");
-    assert.equal(settings.s3.s3AccessKeyID, "");
-    assert.equal(settings.s3.s3SecretAccessKey, "");
-    assert.equal(settings.passwordSecretName, DEFAULT_SECRET_NAMES.password);
-    assert.equal(settings.s3.s3KeySecretName, DEFAULT_SECRET_NAMES.s3Key);
-    const r = withResolvedSecrets(settings, storeB);
-    assert.equal(r.password, PW);
-    assert.equal(r.s3.s3AccessKeyID, AK);
-    assert.equal(r.s3.s3SecretAccessKey, SK);
-    assert.equal(r.s3.s3BucketName, "fake-bucket");
-  });
-
-  it("does not overwrite a different secret on the receiving device", () => {
-    const { parsed } = exportFromDeviceA();
-    const other = encodeS3Key({ accessKeyId: "B", secretAccessKey: "b" });
-    const storeB = new FakeSecretStore({
-      "remotely-save-vault-password": "device B password",
-      "remotely-save-s3": other,
-    });
-    const { settings } = applySettingsLinkWithSecrets(
-      normalizeSettings({ s3: { s3KeySecretName: "remotely-save-s3" } }),
-      parsed,
-      storeB
-    );
-    assert.equal(settings.passwordSecretName, "remotely-save-vault-password-2");
-    assert.equal(settings.s3.s3KeySecretName, "remotely-save-s3-2");
-    assert.equal(
-      storeB.getSecret("remotely-save-vault-password"),
-      "device B password"
-    );
-    assert.equal(storeB.getSecret("remotely-save-s3"), other);
-    assert.equal(withResolvedSecrets(settings, storeB).password, PW);
-    assert.deepEqual(resolveS3Key(settings, storeB), KEY);
-  });
-
-  it("keeps this device's own name when it already holds the imported key", () => {
-    const { parsed } = exportFromDeviceA();
-    const storeB = new FakeSecretStore({ "my-b2-key": encodeS3Key(KEY) });
-    const current = normalizeSettings({ s3: { s3KeySecretName: "my-b2-key" } });
-    const { settings } = applySettingsLinkWithSecrets(current, parsed, storeB);
-    assert.equal(settings.s3.s3KeySecretName, "my-b2-key");
-    assert.equal(storeB.getSecret(DEFAULT_SECRET_NAMES.s3Key), null);
-  });
-
-  it("an import replaces the two secrets of version 0.6.x", () => {
-    const { parsed } = exportFromDeviceA();
-    const storeB = new FakeSecretStore({ [OLD_ID]: "OLD", [OLD_SECRET]: "x" });
-    const { settings } = applySettingsLinkWithSecrets(
-      legacySettings(),
-      parsed,
-      storeB
-    );
-    assert.deepEqual(resolveS3Key(settings, storeB), KEY);
-    assert.equal("s3AccessKeyIDSecretName" in settings.s3, false);
-  });
-
-  it("lists no secret change when the values are the same", () => {
-    const { parsed, storeA, settingsA } = exportFromDeviceA();
-    const before = settingsForImportComparison(settingsA, storeA);
-    const after = settingsForImportComparison(
-      applySettingsLink(settingsA, parsed),
-      storeA
-    );
-    assert.deepEqual(listChangedTransferableSettings(before, after), []);
-  });
-
-  it("lists a secret change when the values differ", () => {
-    const { parsed } = exportFromDeviceA();
-    const storeB = new FakeSecretStore({ "b-pass": "other" });
-    const current = normalizeSettings({
-      passwordSecretName: "b-pass",
-      encryptionMethod: "rclone-base64",
-      s3: {
-        s3Endpoint: "s3.example.invalid",
-        s3Region: "fake-region-1",
-        s3AccessKeyID: AK,
-        s3SecretAccessKey: SK,
-        s3BucketName: "fake-bucket",
-        remotePrefix: "vault/",
-      },
-    });
-    const changed = listChangedTransferableSettings(
-      settingsForImportComparison(current, storeB),
-      settingsForImportComparison(applySettingsLink(current, parsed), storeB)
-    );
-    assert.deepEqual(changed, ["password"]);
-  });
-
-  it("an old partial link leaves the keychain names alone", () => {
-    const store = new FakeSecretStore();
-    const current = migrateSecrets(plainSettings(), store).settings;
-    const data = encodeURIComponent(
-      JSON.stringify({ s3: { s3BucketName: "old-bucket" } })
-    );
-    const parsed = parseSettingsLinkText(
-      `obsidian://remotely-save?func=settings&vault=V&data=${data}`
-    );
-    assert.equal(parsed.status, "ok");
-    if (parsed.status !== "ok") return;
-    const { settings } = applySettingsLinkWithSecrets(
-      current,
-      parsed.result,
-      store
-    );
-    assert.equal(settings.passwordSecretName, DEFAULT_SECRET_NAMES.password);
-    const r = withResolvedSecrets(settings, store);
-    assert.equal(r.password, PW);
-    assert.equal(r.s3.s3AccessKeyID, AK);
-    assert.equal(settings.s3.s3BucketName, "old-bucket");
-  });
-
-  it("a link without a complete S3 key leaves the key of this device alone", () => {
-    for (const s3 of [
-      {},
-      { s3AccessKeyID: "OTHERKEYID" },
-      { s3SecretAccessKey: "other secret" },
-    ]) {
-      const link = buildSettingsLink(
-        normalizeSettings({ s3: { s3BucketName: "b", ...s3 } }),
-        "A"
-      );
-      const parsed = parseSettingsLinkText(link);
-      if (parsed.status !== "ok") throw new Error("unreachable");
-      const store = new FakeSecretStore();
-      const current = migrateSecrets(plainSettings(), store).settings;
-      const { settings, failures } = applySettingsLinkWithSecrets(
-        current,
-        parsed.result,
-        store
-      );
-      assert.deepEqual(failures, []);
-      assert.equal(settings.s3.s3KeySecretName, DEFAULT_SECRET_NAMES.s3Key);
-      const r = withResolvedSecrets(settings, store);
-      assert.equal(r.s3.s3AccessKeyID, AK);
-      assert.equal(r.s3.s3SecretAccessKey, SK);
-      assert.equal(settings.s3.s3BucketName, "b");
-      const changed = listChangedTransferableSettings(
-        settingsForImportComparison(current, store),
-        settingsForImportComparison(settings, store)
-      );
-      assert.equal(changed.includes("s3.s3AccessKeyID"), false);
-      assert.equal(changed.includes("s3.s3SecretAccessKey"), false);
-    }
-  });
-
-  it("a link without a password removes it, as on the exporting device", () => {
-    const storeA = new FakeSecretStore();
-    const noPw = normalizeSettings({ s3: { s3BucketName: "b" } });
-    const link = buildSettingsLink(getExportableSettings(noPw, storeA), "A");
-    const parsed = parseSettingsLinkText(link);
-    if (parsed.status !== "ok") throw new Error("unreachable");
-    const storeB = new FakeSecretStore();
-    const currentB = migrateSecrets(plainSettings(), storeB).settings;
-    const { settings } = applySettingsLinkWithSecrets(
-      currentB,
-      parsed.result,
-      storeB
-    );
-    assert.equal(settings.passwordSecretName, "");
-    assert.equal(settings.password, "");
-    assert.equal(hasEncryptionPassword(settings), false);
-    // the old secret itself is not deleted
-    assert.equal(storeB.getSecret(DEFAULT_SECRET_NAMES.password), PW);
-  });
-
-  it("without a keychain, the import keeps the values in the settings", () => {
-    const { parsed } = exportFromDeviceA();
-    const current = normalizeSettings({ passwordSecretName: "stale" });
-    const { settings, failures } = applySettingsLinkWithSecrets(
-      current,
-      parsed,
-      undefined
-    );
-    assert.deepEqual(failures, []);
-    assert.equal(settings.password, PW);
-    assert.equal(settings.passwordSecretName, "");
-    assert.equal(settings.s3.s3SecretAccessKey, SK);
-    assert.equal(withResolvedSecrets(settings, undefined).password, PW);
   });
 });
 

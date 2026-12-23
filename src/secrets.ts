@@ -6,11 +6,12 @@
  * - the vault encryption password: one plain value.
  *
  * The settings hold the NAME of each secret; the value lives in the keychain
- * and is read when it is needed (sync, connectivity check, export).
+ * and is read when it is needed (sync, connectivity check). It never leaves
+ * the device: see src/importExport.ts.
  *
  * Plaintext values in the settings come from versions before the keychain was
- * used and from imported settings links. They are moved into the keychain as
- * soon as possible (migrateSecrets()).
+ * used. They are moved into the keychain when the settings are loaded
+ * (migrateSecrets()).
  *
  * Pure module: no Obsidian imports, the keychain is passed in.
  */
@@ -362,34 +363,47 @@ export const assertS3KeySet = (
 
 /**
  * A copy of the settings with every secret value filled in (names kept), for
- * the S3 client, the sync engine and the export link. Throws
- * SecretResolutionError when a named secret cannot be read, unless
- * `onMissing` is "empty" (only for comparisons, never for a sync).
+ * the S3 client and the sync engine. Throws SecretResolutionError when a named
+ * secret cannot be read.
  */
 export const withResolvedSecrets = (
   s: RemotelySavePluginSettings,
-  store: SecretStore | undefined,
-  onMissing: "throw" | "empty" = "throw"
+  store: SecretStore | undefined
 ): RemotelySavePluginSettings => {
-  const orEmpty = <T>(read: () => T, empty: T): T => {
+  const out = cloneDeep(s);
+  const key = resolveS3Key(s, store);
+  out.s3.s3AccessKeyID = key.accessKeyId;
+  out.s3.s3SecretAccessKey = key.secretAccessKey;
+  out.password = resolvePassword(s, store);
+  return out;
+};
+
+/**
+ * The secrets that have to be set on this device before it can sync: an S3
+ * key in any case, and the password when the settings name one.
+ */
+export const listMissingSecrets = (
+  s: RemotelySavePluginSettings,
+  store: SecretStore | undefined
+): SecretField[] => {
+  const read: Record<SecretField, () => unknown> = {
+    s3Key: () => {
+      assertS3KeySet(s, store);
+      return resolveS3Key(s, store);
+    },
+    password: () => resolvePassword(s, store),
+  };
+  return SECRET_FIELDS.filter((field) => {
     try {
-      return read();
+      read[field]();
+      return false;
     } catch (e) {
-      if (onMissing === "empty" && e instanceof SecretResolutionError) {
-        return empty;
+      if (e instanceof SecretResolutionError) {
+        return true;
       }
       throw e;
     }
-  };
-  const out = cloneDeep(s);
-  const key = orEmpty(() => resolveS3Key(s, store), {
-    accessKeyId: "",
-    secretAccessKey: "",
   });
-  out.s3.s3AccessKeyID = key.accessKeyId;
-  out.s3.s3SecretAccessKey = key.secretAccessKey;
-  out.password = orEmpty(() => resolvePassword(s, store), "");
-  return out;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -430,8 +444,7 @@ const pendingSecret = (
  *
  * For each such secret:
  * - no name yet: store it under its default name (or a suffixed one, see
- *   chooseSecretName()), or under `preferredNames[field]` if that secret
- *   already holds the same value;
+ *   chooseSecretName());
  * - a name whose secret is missing: store it under that name;
  * - a name whose secret holds the same value: nothing to store.
  * The value is read back, and only then is the name set and the plaintext
@@ -447,8 +460,7 @@ const pendingSecret = (
  */
 export const migrateSecrets = (
   settings: RemotelySavePluginSettings,
-  store: SecretStore,
-  preferredNames: Partial<Record<SecretField, string>> = {}
+  store: SecretStore
 ): SecretMigrationResult => {
   const next = cloneDeep(settings);
   let changed = false;
@@ -477,13 +489,10 @@ export const migrateSecrets = (
         });
         continue;
       }
-      const preferred = preferredNames[field] ?? "";
       const { name, exists } =
         currentName !== ""
           ? { name: currentName, exists: stored === value }
-          : preferred !== "" && peek(store, preferred) === value
-            ? { name: preferred, exists: true }
-            : chooseSecretName(store, DEFAULT_SECRET_NAMES[field], value);
+          : chooseSecretName(store, DEFAULT_SECRET_NAMES[field], value);
       if (!exists) {
         writeAndVerify(store, name, value);
       }

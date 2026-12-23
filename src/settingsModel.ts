@@ -106,6 +106,13 @@ const clamped = (x: unknown, min: number, max: number, fallback: number) =>
     ? Math.min(max, Math.max(min, x))
     : fallback;
 
+/** The longest delay of setTimeout() and setInterval(): with a longer one they fire at once. */
+const MAX_DELAY = 2 ** 31 - 1;
+
+/** A delay in milliseconds, or -1 for "off". */
+const asDelay = (x: unknown, min: number) =>
+  typeof x === "number" && x > 0 ? clamped(x, min, MAX_DELAY, -1) : -1;
+
 const asStringList = (x: unknown): string[] =>
   Array.isArray(x) ? x.filter((y): y is string => typeof y === "string") : [];
 
@@ -158,6 +165,8 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
  * - `conflictAction` keeps `keep_newer` or `keep_larger`; anything else
  *   (including `smart_conflict`) becomes `keep_newer` (C2).
  * - `concurrency` is clamped to 1 to 20, `protectModifyPercentage` to 0 to 100.
+ * - Automatic syncs are at least a minute apart: a sync lists the whole bucket, which
+ *   may be billed.
  * - The secrets keep both forms: a plaintext value (not moved yet) and the name of a
  *   secret in Obsidian's keychain (src/secrets.ts).
  * - Keys this version does not know, and dropped keys (DESIGN.md 14.3, for example the
@@ -186,14 +195,8 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
     passwordSecretName: passwordSecretName,
     serviceType: "s3",
     currLogLevel: asString(src.currLogLevel, d.currLogLevel!),
-    autoRunEveryMilliseconds: asNumber(
-      src.autoRunEveryMilliseconds,
-      d.autoRunEveryMilliseconds!
-    ),
-    initRunAfterMilliseconds: asNumber(
-      src.initRunAfterMilliseconds,
-      d.initRunAfterMilliseconds!
-    ),
+    autoRunEveryMilliseconds: asDelay(src.autoRunEveryMilliseconds, 60 * 1000),
+    initRunAfterMilliseconds: asDelay(src.initRunAfterMilliseconds, 1),
     syncOnSaveAfterMilliseconds: asNumber(
       src.syncOnSaveAfterMilliseconds,
       d.syncOnSaveAfterMilliseconds!

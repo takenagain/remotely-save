@@ -86,8 +86,8 @@ To keep several vaults in one bucket, give each one its own **Remote path prefix
 `vault/`.
 
 To set up another device, use the **Export or import settings** icon next to the connectivity check.
-It copies the settings, the key and the password with a link or a QR code: see
-[Export and import settings](./docs/import_export_some_settings.md).
+It copies the settings with a link or a QR code, but never the S3 key and the encryption password:
+enter those on every device. See [Export and import settings](./docs/import_export_some_settings.md).
 
 To read what a setting does, hover over the "?" next to it, or tap it. The list **Ignore paths
 (regex)** checks each pattern while you type, and shows how many files on this device it covers and
@@ -118,8 +118,8 @@ which ones.
   `.git`, `node_modules` and system files such as `.DS_Store`. The config folder and all other files
   and folders with a name that starts with a dot are only synced if you turn them on.
 - **Automatic syncs**: every few minutes, once after start-up, and after saving a file. All three are
-  off by default. They only run while Obsidian is open, and they report problems in the status bar
-  only.
+  off by default: turn them on under **Advanced**, **Automatic sync**. They only run while Obsidian
+  is open, and they report problems in the status bar only.
 - **Dry run**: "start sync (dry run only)" plans without changing anything. Export the plan with the
   "export sync plans" commands.
 
@@ -127,9 +127,8 @@ which ones.
 
 - **Cloud storage costs money.** Listing, uploads, downloads and storage may all be billed.
 - **Your secrets are as safe as your device.** The S3 key and the password are kept in Obsidian's
-  keychain, not in the plugin's settings file, and they are never synced. Other installed plugins
-  can read that keychain, so only install plugins that you trust. A settings link or QR code
-  contains both secrets in readable form: treat it like a password.
+  keychain, not in the plugin's settings file, and they are never synced or exported. Other
+  installed plugins can read that keychain, so only install plugins that you trust.
 - **Large files on mobile.** Whole files are held in memory; set "Skip large files" on phones and
   tablets if your vault has files of a hundred megabytes or more.
 

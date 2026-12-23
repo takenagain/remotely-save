@@ -358,9 +358,10 @@ p.remotely-save-path-code {
 }
 
 .remotely-save-qrcode-img {
-  /* natural size, or the dialog width if that is smaller; keep modules sharp */
+  /* never larger than what the dialog shows at once: a camera needs the whole code */
   max-width: 100%;
-  height: auto;
+  max-height: 50vh;
+  /* keeps the modules sharp */
   image-rendering: pixelated;
   background: #ffffff;
 }

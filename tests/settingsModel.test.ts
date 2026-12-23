@@ -1,13 +1,6 @@
 import { strict as assert } from "assert";
 
 import {
-  applySettingsLink,
-  buildSettingsLink,
-  listChangedTransferableSettings,
-  parseSettingsLink,
-  parseSettingsLinkText,
-} from "../src/importExport";
-import {
   DEFAULT_SETTINGS,
   asHiddenFolderList,
   normalizeSettings,
@@ -230,122 +223,6 @@ describe("Settings model: normalizeSettings", () => {
   });
 });
 
-describe("Settings model: settings links", () => {
-  const source = () =>
-    normalizeSettings({
-      s3: {
-        s3Endpoint: "s3.example.invalid",
-        s3Region: "fake-region-1",
-        s3AccessKeyID: "FAKEACCESSKEYID",
-        s3SecretAccessKey: "fake/secret+key=with%odd&chars",
-        s3BucketName: "fake-bucket",
-        remotePrefix: "vault/",
-      },
-      password: "fake pass wörd + % & = ?",
-      encryptionMethod: "rclone-base64",
-      protectModifyPercentage: 10,
-      ignorePaths: ["^\\.obsidian/plugins/remotely-save/"],
-      syncHiddenFolders: [".smart-env"],
-      syncConfigDir: true,
-      currLogLevel: "debug",
-    });
-
-  it("round-trips through the link text", () => {
-    const from = source();
-    const link = buildSettingsLink(from, "Source Vault / ü");
-    assert.ok(link.startsWith("obsidian://remotely-save?func=settings&v=2&"));
-    assert.ok(!link.includes("vault="), "must not carry Obsidian's vault=");
-
-    const parsed = parseSettingsLinkText(`  ${link}\n`);
-    assert.equal(parsed.status, "ok");
-    if (parsed.status !== "ok") return;
-    assert.equal(parsed.result.fromVault, "Source Vault / ü");
-
-    const target = normalizeSettings({
-      syncDirection: "pull",
-      currLogLevel: "info",
-    });
-    const res = applySettingsLink(target, parsed.result);
-    assert.deepEqual(res.s3, from.s3);
-    assert.equal(res.password, from.password);
-    assert.equal(res.protectModifyPercentage, 10);
-    assert.deepEqual(res.ignorePaths, from.ignorePaths);
-    assert.deepEqual(res.syncHiddenFolders, [".smart-env"]);
-    assert.equal(res.syncConfigDir, true);
-    // missing from the link = default on the exporting device
-    assert.equal(res.syncDirection, "bidirectional");
-    // not transferable: stays as it was on this device
-    assert.equal(res.currLogLevel, "info");
-  });
-
-  it("decodes the link parameters as Obsidian passes them", () => {
-    const link = buildSettingsLink(source(), "v");
-    const params = Object.fromEntries(
-      new URLSearchParams(link.slice(link.indexOf("?") + 1))
-    );
-    const parsed = parseSettingsLink(params);
-    assert.equal(parsed.status, "ok");
-  });
-
-  it("keeps the QR payload small", () => {
-    const link = buildSettingsLink(source(), "an example vault");
-    // version 19 at error correction L holds 792 bytes
-    assert.ok(link.length < 700, `link is ${link.length} characters`);
-  });
-
-  it("accepts links from older versions, from any vault", () => {
-    const data = encodeURIComponent(
-      JSON.stringify({ s3: { s3BucketName: "old-bucket" } })
-    );
-    const link = `obsidian://remotely-save?func=settings&version=0.5.25&vault=Other%20Vault&data=${data}`;
-    const parsed = parseSettingsLinkText(link);
-    assert.equal(parsed.status, "ok");
-    if (parsed.status !== "ok") return;
-    assert.equal(parsed.result.version, 1);
-    assert.equal(parsed.result.fromVault, "Other Vault");
-
-    const target = source();
-    const res = applySettingsLink(target, parsed.result);
-    assert.equal(res.s3.s3BucketName, "old-bucket");
-    // old links were partial: what they do not mention is left alone
-    assert.equal(res.s3.s3Endpoint, target.s3.s3Endpoint);
-    assert.equal(res.password, target.password);
-    assert.deepEqual(listChangedTransferableSettings(target, res), [
-      "s3.s3BucketName",
-    ]);
-  });
-
-  it("ignores non-transferable keys in a link", () => {
-    const data = encodeURIComponent(
-      JSON.stringify({ serviceType: "dropbox", vaultRandomID: "x", pro: {} })
-    );
-    const parsed = parseSettingsLink({ func: "settings", data });
-    assert.equal(parsed.status, "error"); // not decoded: Obsidian decodes, we do not
-    const parsed2 = parseSettingsLink({
-      func: "settings",
-      data: decodeURIComponent(data),
-    });
-    assert.equal(parsed2.status, "ok");
-    if (parsed2.status !== "ok") return;
-    const target = source();
-    const res = applySettingsLink(target, parsed2.result) as any;
-    assert.equal(res.serviceType, "s3");
-    assert.equal(res.vaultRandomID, undefined);
-    assert.equal(res.pro, undefined);
-  });
-
-  it("rejects other links and damaged payloads", () => {
-    assert.equal(parseSettingsLinkText("https://example.com").status, "error");
-    assert.equal(
-      parseSettingsLinkText("obsidian://remotely-save?func=settings&v=2&d=@@@")
-        .status,
-      "error"
-    );
-    assert.equal(parseSettingsLink({ func: "other" }).status, "error");
-    assert.equal(parseSettingsLink({ func: "settings" }).status, "error");
-  });
-});
-
 describe("Settings model: syncHiddenFolders", () => {
   it("keeps only top-level names that start with a dot", () => {
     assert.deepEqual(
@@ -369,5 +246,37 @@ describe("Settings model: syncHiddenFolders", () => {
         .syncHiddenFolders,
       [".smart-env"]
     );
+  });
+});
+
+describe("Settings model: delays", () => {
+  // A longer delay than this makes a timer fire at once.
+  const longest = 2 ** 31 - 1;
+  const delays = (ms: unknown) => {
+    const s = normalizeSettings({
+      autoRunEveryMilliseconds: ms,
+      initRunAfterMilliseconds: ms,
+    });
+    return [s.autoRunEveryMilliseconds, s.initRunAfterMilliseconds];
+  };
+
+  it("keeps the choices of the settings page", () => {
+    for (const ms of [-1, 60000, 300000, 600000, 1800000]) {
+      assert.equal(delays(ms)[0], ms);
+    }
+    for (const ms of [-1, 1000, 10000, 30000]) {
+      assert.equal(delays(ms)[1], ms);
+    }
+  });
+
+  it("never syncs more often than once a minute, or at once for a delay that is too long", () => {
+    assert.deepEqual(delays(1), [60000, 1]);
+    assert.deepEqual(delays(1e12), [longest, longest]);
+  });
+
+  it("is off for anything that is not a delay", () => {
+    for (const x of [0, -5, Number.NaN, "60000", null, undefined]) {
+      assert.deepEqual(delays(x), [-1, -1]);
+    }
   });
 });

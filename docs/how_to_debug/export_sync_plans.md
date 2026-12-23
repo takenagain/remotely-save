@@ -6,7 +6,7 @@ Before a sync changes anything, it makes a plan: one decision for every file. Th
 
 1. Sync at least once. To see what a sync would do, without changing anything, use the command "start sync (dry run only)".
 2. Go to the plugin settings and open "Debug tools" in the section "Advanced".
-3. At "Export sync plans", click one of the buttons. The ones with "change part" leave out the files that needed no action.
+3. At "Export sync plans", click one of the buttons. The one with "change part" leaves out the files that needed no action.
 
 The commands "export sync plans" do the same. A notice shows where the file was written. It is inside the plugin's own folder, which is hidden and never synced.
 

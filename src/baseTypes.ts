@@ -18,8 +18,8 @@ export interface S3Config {
   /**
    * The key ID, "" in the saved settings: the S3 key lives in Obsidian's
    * keychain (see s3KeySecretName). Filled in only in the copy of the settings
-   * given to the S3 client and to the export (src/secrets.ts), in settings
-   * from versions before the keychain was used, and in imported ones.
+   * given to the S3 client (src/secrets.ts), and in settings from versions
+   * before the keychain was used.
    */
   s3AccessKeyID: string;
   /** The secret access key, see s3AccessKeyID. */

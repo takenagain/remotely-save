@@ -22,7 +22,11 @@ import { messyConfigToNormal, normalConfigToMessy } from "./configPersist";
 import { exportVaultSyncPlansToFiles } from "./debugMode";
 import { I18n } from "./i18n";
 import type { LangTypeAndAuto, TransItemType } from "./i18n";
-import { parseSettingsLink } from "./importExport";
+import {
+  type SettingsLinkContent,
+  applySettingsLink,
+  parseSettingsLink,
+} from "./importExport";
 import {
   type InternalDBs,
   clearAllLoggerOutputRecords,
@@ -128,6 +132,7 @@ export default class RemotelySavePlugin extends Plugin {
   debugServerTemp?: string;
   syncEvent?: Events;
   appContainerObserver?: MutationObserver;
+  private settingTab?: RemotelySaveSettingTab;
 
   /** Device-local sync history of the engine (DESIGN.md section 13). */
   syncHistory = new IdbHistoryStore();
@@ -658,7 +663,8 @@ export default class RemotelySavePlugin extends Plugin {
       },
     });
 
-    this.addSettingTab(new RemotelySaveSettingTab(this.app, this));
+    this.settingTab = new RemotelySaveSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
     // this.registerDomEvent(document, "click", (evt: MouseEvent) => {
     //   console.info("click", evt);
@@ -794,6 +800,16 @@ export default class RemotelySavePlugin extends Plugin {
     } else {
       await this.saveData(this.settings);
     }
+  }
+
+  /** Applies a settings link, and puts the new settings to use at once. */
+  async importSettings(link: SettingsLinkContent) {
+    this.settings = applySettingsLink(this.settings, link);
+    await this.saveSettings();
+    this.enableAutoSyncIfSet();
+    this.toggleSyncOnSaveIfSet();
+    // A link can be opened while the settings are on the screen.
+    this.settingTab?.refresh();
   }
 
   /**
@@ -950,31 +966,29 @@ export default class RemotelySavePlugin extends Plugin {
     }
   );
 
+  /** Starts or stops listening for saved files, as it is set now. */
   toggleSyncOnSaveIfSet() {
-    if (
-      this.settings.syncOnSaveAfterMilliseconds !== undefined &&
-      this.settings.syncOnSaveAfterMilliseconds !== null &&
-      this.settings.syncOnSaveAfterMilliseconds > 0
-    ) {
-      this.app.workspace.onLayoutReady(() => {
-        // listen to sync done
-        this.registerEvent(
-          this.syncEvent?.on("SYNC_DONE", this._syncOnSaveEvent1)!
-        );
-
-        // listen to current file save changes
-        this.registerEvent(this.app.vault.on("modify", this._syncOnSaveEvent2));
-        this.registerEvent(this.app.vault.on("create", this._syncOnSaveEvent2));
-        this.registerEvent(this.app.vault.on("delete", this._syncOnSaveEvent2));
-        this.registerEvent(this.app.vault.on("rename", this._syncOnSaveEvent2));
-      });
-    } else {
+    this.app.workspace.onLayoutReady(() => {
+      const { vault } = this.app;
+      // first: it must not listen twice
       this.syncEvent?.off("SYNC_DONE", this._syncOnSaveEvent1);
-      this.app.vault.off("modify", this._syncOnSaveEvent2);
-      this.app.vault.off("create", this._syncOnSaveEvent2);
-      this.app.vault.off("delete", this._syncOnSaveEvent2);
-      this.app.vault.off("rename", this._syncOnSaveEvent2);
-    }
+      vault.off("modify", this._syncOnSaveEvent2);
+      vault.off("create", this._syncOnSaveEvent2);
+      vault.off("delete", this._syncOnSaveEvent2);
+      vault.off("rename", this._syncOnSaveEvent2);
+      if ((this.settings.syncOnSaveAfterMilliseconds ?? -1) <= 0) {
+        return;
+      }
+      // listen to sync done
+      this.registerEvent(
+        this.syncEvent?.on("SYNC_DONE", this._syncOnSaveEvent1)!
+      );
+      // listen to current file save changes
+      this.registerEvent(vault.on("modify", this._syncOnSaveEvent2));
+      this.registerEvent(vault.on("create", this._syncOnSaveEvent2));
+      this.registerEvent(vault.on("delete", this._syncOnSaveEvent2));
+      this.registerEvent(vault.on("rename", this._syncOnSaveEvent2));
+    });
   }
 
   enableMobileStatusBarIfSet() {

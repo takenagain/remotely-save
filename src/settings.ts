@@ -33,6 +33,7 @@ import {
   SecretResolutionError,
   decodeS3Key,
   hideSecretValues,
+  listMissingSecrets,
   listS3Keys,
   maskKeyId,
   resolveS3Key,
@@ -68,6 +69,8 @@ interface SettingsContext {
   onLeave: (callback: () => void) => void;
   /** To be called when a setting of the connection changes: the last check says nothing any more. */
   connectionChanged: () => void;
+  /** Another encryption password is chosen, but not confirmed: it is not in use yet. */
+  isPasswordUnconfirmed: boolean;
 }
 
 /** Class for rows whose control is a text field: full width on narrow screens. */
@@ -155,6 +158,14 @@ const checkConnectivity = async (
       return undefined;
     }
   } catch (e) {
+    if (
+      ctx.isPasswordUnconfirmed &&
+      e instanceof SecretResolutionError &&
+      e.field === "password"
+    ) {
+      // not about the password in use, which is about to be replaced
+      return ctx.t("settings_check_password_unconfirmed");
+    }
     const secretError = plugin.describeSecretError(e);
     if (secretError !== undefined) {
       return secretError;
@@ -237,7 +248,7 @@ const renderHeader = (ctx: SettingsContext, parent: HTMLElement) => {
     .setIcon("share")
     .setTooltip(t("settings_transfer_tooltip"))
     .onClick(() => {
-      new SettingsTransferModal(app, plugin, ctx.refresh).open();
+      new SettingsTransferModal(app, plugin).open();
     });
 };
 
@@ -428,7 +439,8 @@ const renderEncryptionPasswordSetting = (
     return;
   }
 
-  let newSecretName = plugin.settings.passwordSecretName ?? "";
+  const savedName = plugin.settings.passwordSecretName ?? "";
+  let newSecretName = savedName;
   const confirmNewSecret = () => {
     if (newSecretName !== "") {
       const value = store.getSecret(newSecretName);
@@ -459,12 +471,20 @@ const renderEncryptionPasswordSetting = (
     newSecretName
   );
   setting.addButton((button) => {
-    // there is something to confirm only after another choice
-    const update = () =>
+    const update = () => {
+      ctx.isPasswordUnconfirmed = newSecretName !== savedName;
+      // there is something to confirm only after another choice
       button.buttonEl.toggle(
-        newSecretName !== (plugin.settings.passwordSecretName ?? "") ||
-          plugin.settings.password !== ""
+        ctx.isPasswordUnconfirmed || plugin.settings.password !== ""
       );
+      setting.setDesc(
+        ctx.isPasswordUnconfirmed
+          ? t("settings_password_unconfirmed")
+          : listMissingSecrets(plugin.settings, store).includes("password")
+            ? t("settings_password_missing", { name: savedName })
+            : ""
+      );
+    };
     button.setButtonText(t("confirm")).setCta().onClick(confirmNewSecret);
     update();
     secret.onChange((value) => {
@@ -474,7 +494,64 @@ const renderEncryptionPasswordSetting = (
   });
 };
 
-const renderScheduleSettings = (ctx: SettingsContext, parent: HTMLElement) => {
+const renderStatusBarSettings = (ctx: SettingsContext, parent: HTMLElement) => {
+  const { t, plugin } = ctx;
+
+  // custom status bar items are not supported on mobile
+  if (!Platform.isMobileApp) {
+    addSetting(
+      parent,
+      t("settings_enablestatusbar_info"),
+      t("settings_enablestatusbar_info_desc")
+    ).addToggle((toggle) => {
+      toggle
+        .setValue(plugin.settings.enableStatusBarInfo ?? false)
+        .onChange(async (val) => {
+          plugin.settings.enableStatusBarInfo = val;
+          await plugin.saveSettings();
+          new Notice(t("settings_enablestatusbar_reloadrequired_notice"));
+        });
+    });
+  }
+
+  if (Platform.isMobile) {
+    addSetting(
+      parent,
+      t("settings_enablemobilestatusbar"),
+      t("settings_enablemobilestatusbar_desc")
+    ).addToggle((toggle) => {
+      toggle
+        .setValue(plugin.settings.enableMobileStatusBar ?? false)
+        .onChange(async (val) => {
+          plugin.settings.enableMobileStatusBar = val;
+          if (val) {
+            plugin.appContainerObserver = changeMobileStatusBar("enable");
+          } else {
+            changeMobileStatusBar("disable", plugin.appContainerObserver);
+            plugin.appContainerObserver?.disconnect();
+            plugin.appContainerObserver = undefined;
+          }
+          await plugin.saveSettings();
+        });
+    });
+  }
+};
+
+const renderSyncSection = (ctx: SettingsContext, parent: HTMLElement) => {
+  addSectionHeading(parent, ctx.t("settings_section_sync"));
+  renderSyncModeSetting(ctx, parent);
+  renderEncryptionPasswordSetting(ctx, parent);
+  renderStatusBarSettings(ctx, parent);
+};
+
+//////////////////////////////////////////////////////////////////////////////
+// Advanced: when to sync without being asked
+//////////////////////////////////////////////////////////////////////////////
+
+const renderAutomaticSyncGroup = (
+  ctx: SettingsContext,
+  parent: HTMLElement
+) => {
   const { t, plugin } = ctx;
 
   addSetting(
@@ -532,57 +609,6 @@ const renderScheduleSettings = (ctx: SettingsContext, parent: HTMLElement) => {
         plugin.toggleSyncOnSaveIfSet();
       });
   });
-};
-
-const renderStatusBarSettings = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin } = ctx;
-
-  // custom status bar items are not supported on mobile
-  if (!Platform.isMobileApp) {
-    addSetting(
-      parent,
-      t("settings_enablestatusbar_info"),
-      t("settings_enablestatusbar_info_desc")
-    ).addToggle((toggle) => {
-      toggle
-        .setValue(plugin.settings.enableStatusBarInfo ?? false)
-        .onChange(async (val) => {
-          plugin.settings.enableStatusBarInfo = val;
-          await plugin.saveSettings();
-          new Notice(t("settings_enablestatusbar_reloadrequired_notice"));
-        });
-    });
-  }
-
-  if (Platform.isMobile) {
-    addSetting(
-      parent,
-      t("settings_enablemobilestatusbar"),
-      t("settings_enablemobilestatusbar_desc")
-    ).addToggle((toggle) => {
-      toggle
-        .setValue(plugin.settings.enableMobileStatusBar ?? false)
-        .onChange(async (val) => {
-          plugin.settings.enableMobileStatusBar = val;
-          if (val) {
-            plugin.appContainerObserver = changeMobileStatusBar("enable");
-          } else {
-            changeMobileStatusBar("disable", plugin.appContainerObserver);
-            plugin.appContainerObserver?.disconnect();
-            plugin.appContainerObserver = undefined;
-          }
-          await plugin.saveSettings();
-        });
-    });
-  }
-};
-
-const renderSyncSection = (ctx: SettingsContext, parent: HTMLElement) => {
-  addSectionHeading(parent, ctx.t("settings_section_sync"));
-  renderSyncModeSetting(ctx, parent);
-  renderEncryptionPasswordSetting(ctx, parent);
-  renderScheduleSettings(ctx, parent);
-  renderStatusBarSettings(ctx, parent);
 };
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1027,9 +1053,7 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
   );
   syncPlansSetting.settingEl.addClass("setting-need-wrapping");
   const syncPlanButtons: [TransItemType, number, boolean][] = [
-    ["settings_syncplans_button_1_only_change", 1, true],
     ["settings_syncplans_button_5_only_change", 5, true],
-    ["settings_syncplans_button_1", 1, false],
     ["settings_syncplans_button_5", 5, false],
     ["settings_syncplans_button_all", -1, false],
   ];
@@ -1123,6 +1147,14 @@ const renderAdvancedSection = (ctx: SettingsContext, parent: HTMLElement) => {
     t("settings_section_advanced_desc")
   );
 
+  renderAutomaticSyncGroup(
+    ctx,
+    addCollapsibleGroup(
+      parent,
+      t("settings_group_automatic_sync"),
+      t("settings_group_automatic_sync_desc")
+    )
+  );
   renderRemoteStorageGroup(
     ctx,
     addCollapsibleGroup(
@@ -1196,12 +1228,20 @@ export class RemotelySaveSettingTab extends PluginSettingTab {
       refresh: () => this.display(),
       onLeave: (callback) => this.leaveCallbacks.push(callback),
       connectionChanged: () => {}, // set by renderHeader()
+      isPasswordUnconfirmed: false,
     };
 
     renderHeader(ctx, containerEl);
     renderS3ConnectionSection(ctx, containerEl);
     renderSyncSection(ctx, containerEl);
     renderAdvancedSection(ctx, containerEl);
+  }
+
+  /** Shows the settings as they are now, if the tab is open. */
+  refresh() {
+    if (this.containerEl.isConnected) {
+      this.display();
+    }
   }
 
   hide() {

@@ -1,28 +1,31 @@
 /**
  * Moving settings between devices with a link (or the QR code of that link).
  *
- * Link format, version 2:
+ * Link format, version 3:
  *
- *   obsidian://remotely-save?func=settings&v=2&from=<vault name>&d=<payload>
+ *   obsidian://remotely-save?func=settings&v=3&from=<vault name>&s=<payload>
  *
- * - `d` is base64url (no padding) of the UTF-8 JSON of the transferable
+ * - `s` is base64url (no padding) of the UTF-8 JSON of the transferable
  *   settings that differ from their defaults. On import, every transferable
- *   setting missing from `d` is reset to its default, so the result is the
- *   same as on the exporting device. Only a missing S3 key resets nothing.
+ *   setting missing from `s` is reset to its default, so the result is the
+ *   same as on the exporting device.
  * - `from` is the exporting vault's name, shown before importing. It is not
  *   called `vault` on purpose: Obsidian reads `vault` to choose which vault
  *   opens the link, so a different vault name on the other device would stop
  *   the link before it reaches this plugin.
  *
- * Links from older versions (`data=<percent-encoded JSON>`, `vault=...`) are
- * still accepted. They carried part of the settings: only the transferable
- * settings they contain are applied, the rest is left as it is.
+ * Secrets: a link never has the S3 key or the encryption password, and an
+ * import never changes those of the receiving device. A link only says that
+ * the exporting device has a password (`encrypted`): a device without one
+ * then asks for it, instead of uploading files that are not encrypted.
  *
- * Secrets: a link carries the VALUES of the S3 key and the password
- * (that is how a second device is set up), read from Obsidian's keychain at
- * export time (getExportableSettings()). Keychain names are device-local and
- * never exported. On import the values go into the receiving device's
- * keychain (applySettingsLinkWithSecrets()).
+ * Links from older versions are still accepted, but not the secrets in them:
+ * - Version 2 (`d=<payload>`, before 0.7.1) had them in readable form. The
+ *   payload has another name since, so that those versions refuse a new link:
+ *   they would clear the password of the receiving device for lack of one.
+ * - Version 1 (`data=<percent-encoded JSON>`, `vault=...`) carried part of the
+ *   settings: only the transferable settings it contains are applied, the rest
+ *   is left as it is.
  */
 
 import cloneDeep from "lodash/cloneDeep";
@@ -35,20 +38,11 @@ import {
   type RemotelySavePluginSettings,
   type S3Config,
 } from "./baseTypes";
-import {
-  type SecretMigrationFailure,
-  type SecretStore,
-  getSecretName,
-  linkSecret,
-  migrateSecrets,
-  withResolvedSecrets,
-} from "./secrets";
+import { DEFAULT_SECRET_NAMES, hasEncryptionPassword } from "./secrets";
 import { DEFAULT_SETTINGS, normalizeSettings } from "./settingsModel";
 
-/** Settings copied to another device. Device-only state and debug options are not. */
+/** Settings copied to another device. Secrets, device-only state and debug options are not. */
 export const TRANSFERABLE_KEYS = [
-  "password",
-  "encryptionMethod",
   "syncDirection",
   "autoRunEveryMilliseconds",
   "initRunAfterMilliseconds",
@@ -69,15 +63,15 @@ export const TRANSFERABLE_S3_KEYS = [
   "s3Endpoint",
   "s3Region",
   "s3BucketName",
-  "s3AccessKeyID",
-  "s3SecretAccessKey",
   "remotePrefix",
   "forcePathStyle",
   "reverseProxyNoSignUrl",
 ] as const satisfies readonly (keyof S3Config)[];
 
-export type TransferableKey = (typeof TRANSFERABLE_KEYS)[number];
-export type TransferableS3Key = (typeof TRANSFERABLE_S3_KEYS)[number];
+/** A setting that is copied, as "key" or "s3.key". */
+export type TransferableSetting =
+  | (typeof TRANSFERABLE_KEYS)[number]
+  | `s3.${(typeof TRANSFERABLE_S3_KEYS)[number]}`;
 
 const LINK_PREFIX = `obsidian://${COMMAND_URI}?`;
 
@@ -88,8 +82,8 @@ const isRecord = (x: unknown): x is UnknownRecord =>
 
 /** What a settings link carries, after decoding. */
 export interface SettingsLinkContent {
-  /** 2 for current links; 1 for links made by older versions. */
-  version: 1 | 2;
+  /** 3 for current links; 2 and 1 for links made by older versions. */
+  version: 1 | 2 | 3;
   /** Name of the vault the link was exported from, when known. */
   fromVault?: string;
   /** Decoded settings object, not yet validated. */
@@ -111,12 +105,8 @@ const encodePayload = (x: unknown) =>
 const decodePayload = (d: string): unknown =>
   JSON.parse(new TextDecoder().decode(base64url.parse(d, { loose: true })));
 
-/**
- * The transferable settings that differ from the defaults.
- */
-export const getTransferableSettings = (
-  settings: RemotelySavePluginSettings
-): UnknownRecord => {
+/** What a link carries: the transferable settings that differ from the defaults. */
+const getPayload = (settings: RemotelySavePluginSettings): UnknownRecord => {
   const out: UnknownRecord = {};
   for (const key of TRANSFERABLE_KEYS) {
     if (!isEqual(settings[key], DEFAULT_SETTINGS[key])) {
@@ -132,58 +122,39 @@ export const getTransferableSettings = (
   if (Object.keys(s3).length > 0) {
     out.s3 = s3;
   }
+  if (hasEncryptionPassword(settings)) {
+    out.encrypted = true;
+  }
   return out;
 };
 
-/**
- * The settings to put in a link: the secret values are read from the
- * keychain. Throws SecretResolutionError when a named secret cannot be read,
- * rather than exporting a link that would clear it on the other device.
- */
-export const getExportableSettings = (
-  settings: RemotelySavePluginSettings,
-  store: SecretStore | undefined
-) => withResolvedSecrets(settings, store, "throw");
-
-/** `settings` must hold the secret values: see getExportableSettings(). */
 export const buildSettingsLink = (
   settings: RemotelySavePluginSettings,
   currentVaultName: string
 ) => {
   const params = [
     "func=settings",
-    "v=2",
+    "v=3",
     `from=${encodeURIComponent(currentVaultName)}`,
-    `d=${encodePayload(getTransferableSettings(settings))}`,
+    `s=${encodePayload(getPayload(settings))}`,
   ];
   return `${LINK_PREFIX}${params.join("&")}`;
 };
 
 /**
- * Link and QR code (PNG data URL) for the current settings, with the secret
- * values read from the keychain (see getExportableSettings()).
+ * The QR code of a link, as a PNG data URL.
  *
  * Error correction level L keeps the code as sparse as possible: the code
  * is read from a screen, where nothing is damaged, and fewer, larger modules
  * are what a phone camera needs.
  */
-export const exportSettingsLinkAndQrCode = async (
-  settings: RemotelySavePluginSettings,
-  currentVaultName: string,
-  store: SecretStore | undefined
-) => {
-  const rawUri = buildSettingsLink(
-    getExportableSettings(settings, store),
-    currentVaultName
-  );
-  const imgUri = await QRCode.toDataURL(rawUri, {
+export const settingsLinkToQrCode = (link: string): Promise<string> =>
+  QRCode.toDataURL(link, {
     errorCorrectionLevel: "L",
     margin: 4,
     scale: 6,
     color: { dark: "#000000", light: "#ffffff" },
   });
-  return { rawUri, imgUri };
-};
 
 /**
  * Decode the parameters of a settings link, as Obsidian passes them to a
@@ -195,31 +166,29 @@ export const parseSettingsLink = (
   if (params === undefined || params === null || params.func !== "settings") {
     return { status: "error", reason: "settings_link_error_notlink" };
   }
+  let version: SettingsLinkContent["version"];
+  let data: unknown;
   try {
-    if (typeof params.d === "string" && params.d !== "") {
-      const data = decodePayload(params.d);
-      if (!isRecord(data)) {
-        return { status: "error", reason: "settings_link_error_damaged" };
-      }
-      return {
-        status: "ok",
-        result: { version: 2, fromVault: params.from, data },
-      };
-    }
-    if (typeof params.data === "string" && params.data !== "") {
-      const data = JSON.parse(params.data);
-      if (!isRecord(data)) {
-        return { status: "error", reason: "settings_link_error_damaged" };
-      }
-      return {
-        status: "ok",
-        result: { version: 1, fromVault: params.vault, data },
-      };
+    if (params.s) {
+      version = 3;
+      data = decodePayload(params.s);
+    } else if (params.d) {
+      version = 2;
+      data = decodePayload(params.d);
+    } else if (params.data) {
+      version = 1;
+      data = JSON.parse(params.data);
+    } else {
+      return { status: "error", reason: "settings_link_error_notlink" };
     }
   } catch (e) {
     return { status: "error", reason: "settings_link_error_damaged" };
   }
-  return { status: "error", reason: "settings_link_error_notlink" };
+  if (!isRecord(data)) {
+    return { status: "error", reason: "settings_link_error_damaged" };
+  }
+  const fromVault = version === 1 ? params.vault : params.from;
+  return { status: "ok", result: { version, fromVault, data } };
 };
 
 /**
@@ -233,135 +202,63 @@ export const parseSettingsLinkText = (
     return { status: "error", reason: "settings_link_error_notlink" };
   }
   // URLSearchParams decodes "+" as a space; links never contain a literal "+":
-  // version 2 is base64url and version 1 was made with encodeURIComponent.
+  // the payload is base64url, and in version 1 it was made with encodeURIComponent.
   const params = Object.fromEntries(
     new URLSearchParams(text.slice(LINK_PREFIX.length))
   );
   return parseSettingsLink(params);
 };
 
-const S3_KEY_PARTS: readonly TransferableS3Key[] = [
-  "s3AccessKeyID",
-  "s3SecretAccessKey",
-];
-
-/**
- * Whether a link sets the S3 key. A link without one, or with only half of it,
- * leaves the key of this device alone: it is no use to anyone without a key.
- */
-const linkSetsS3Key = (link: SettingsLinkContent) => {
-  const { s3 } = link.data;
-  return (
-    isRecord(s3) &&
-    S3_KEY_PARTS.every((key) => typeof s3[key] === "string" && s3[key] !== "")
-  );
-};
-
-/** Whether a link sets (or, for version 2, resets) the encryption password. */
-const linkSetsPassword = (link: SettingsLinkContent) =>
-  link.version === 2 || "password" in link.data;
+/** Whether the exporting device has an encryption password. */
+const isFromEncryptedDevice = ({ data }: SettingsLinkContent) =>
+  data.encrypted === true ||
+  // older versions put the password itself in the link
+  (typeof data.password === "string" && data.password !== "");
 
 /**
  * The settings after applying an imported link. The current settings are
  * not modified. Only transferable settings are taken from the link.
- *
- * A secret whose value comes from the link loses its keychain name here: the
- * value is in the plaintext field, ready for applySettingsLinkWithSecrets()
- * to store it (or to stay there without a keychain).
  */
 export const applySettingsLink = (
   current: RemotelySavePluginSettings,
   link: SettingsLinkContent
 ): RemotelySavePluginSettings => {
-  const settings = cloneDeep(current);
-  const setsS3Key = linkSetsS3Key(link);
-  if (setsS3Key) {
-    linkSecret(settings, "s3Key", "");
-  }
-  if (linkSetsPassword(link)) {
-    linkSecret(settings, "password", "");
-  }
-
-  const next = settings as unknown as UnknownRecord;
+  const next = cloneDeep(current) as unknown as UnknownRecord;
   const nextS3 = next.s3 as UnknownRecord;
   const data = link.data;
   const dataS3 = isRecord(data.s3) ? data.s3 : {};
+  const isPartial = link.version === 1;
 
   for (const key of TRANSFERABLE_KEYS) {
     if (key in data) {
       next[key] = cloneDeep(data[key]);
-    } else if (link.version === 2) {
+    } else if (!isPartial) {
       next[key] = cloneDeep(DEFAULT_SETTINGS[key]);
     }
   }
   for (const key of TRANSFERABLE_S3_KEYS) {
-    if (!setsS3Key && S3_KEY_PARTS.includes(key)) {
-      continue;
-    }
     if (key in dataS3) {
       nextS3[key] = dataS3[key];
-    } else if (link.version === 2) {
+    } else if (!isPartial) {
       nextS3[key] = DEFAULT_SETTINGS.s3[key];
     }
+  }
+  if (isFromEncryptedDevice(link) && !hasEncryptionPassword(current)) {
+    // Syncing stops until this device has a password under this name, or the
+    // user chooses another one.
+    next.passwordSecretName = DEFAULT_SECRET_NAMES.password;
   }
   // Values from the link are validated like values from disk.
   return normalizeSettings(next);
 };
 
-/**
- * applySettingsLink(), then the imported secret values go into this device's
- * keychain, under the same names as a migration would choose (src/secrets.ts),
- * preferring the name this device already uses when it holds the same value.
- * Without a keychain they stay in the plaintext fields. A secret that cannot
- * be stored is reported in `failures` and kept in its plaintext field.
- */
-export const applySettingsLinkWithSecrets = (
-  current: RemotelySavePluginSettings,
-  link: SettingsLinkContent,
-  store: SecretStore | undefined
-): {
-  settings: RemotelySavePluginSettings;
-  failures: SecretMigrationFailure[];
-} => {
-  const next = applySettingsLink(current, link);
-  if (store === undefined) {
-    return { settings: next, failures: [] };
-  }
-  const res = migrateSecrets(next, store, {
-    s3Key: getSecretName(current, "s3Key"),
-    password: getSecretName(current, "password"),
-  });
-  return { settings: res.settings, failures: res.failures };
-};
-
-/**
- * The current settings with the secret values read from the keychain, to
- * compare with an imported link. A secret that cannot be read counts as
- * empty (so an imported value shows as a change).
- */
-export const settingsForImportComparison = (
-  current: RemotelySavePluginSettings,
-  store: SecretStore | undefined
-) => withResolvedSecrets(current, store, "empty");
-
-/**
- * Transferable settings whose value differs between two settings objects,
- * as "key" or "s3.key".
- */
+/** The transferable settings whose value differs between two settings objects. */
 export const listChangedTransferableSettings = (
   before: RemotelySavePluginSettings,
   after: RemotelySavePluginSettings
-) => {
-  const changed: string[] = [];
-  for (const key of TRANSFERABLE_S3_KEYS) {
-    if (!isEqual(before.s3[key], after.s3[key])) {
-      changed.push(`s3.${key}`);
-    }
-  }
-  for (const key of TRANSFERABLE_KEYS) {
-    if (!isEqual(before[key], after[key])) {
-      changed.push(key);
-    }
-  }
-  return changed;
-};
+): TransferableSetting[] => [
+  ...TRANSFERABLE_S3_KEYS.filter(
+    (key) => !isEqual(before.s3[key], after.s3[key])
+  ).map((key) => `s3.${key}` as const),
+  ...TRANSFERABLE_KEYS.filter((key) => !isEqual(before[key], after[key])),
+];
