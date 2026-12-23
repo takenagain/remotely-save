@@ -139,6 +139,11 @@ export class ObsidianLocalStore implements LocalStore {
     return { files, folders };
   }
 
+  /** The paths list() would return, without looking at the files themselves. */
+  async listKeys(): Promise<string[]> {
+    return (await this.walk()).files.sort();
+  }
+
   async list(): Promise<LocalListing> {
     const { files, folders } = await this.walk();
     const removeStale = this.removeStaleOnList;

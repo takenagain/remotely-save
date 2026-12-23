@@ -16,18 +16,21 @@ export interface S3Config {
   s3Endpoint: string;
   s3Region: string;
   /**
-   * Plaintext value: "" once the key is in Obsidian's keychain (see
-   * s3AccessKeyIDSecretName). Filled from the keychain in the copy of the
-   * settings given to the S3 client (src/secrets.ts).
+   * The key ID, "" in the saved settings: the S3 key lives in Obsidian's
+   * keychain (see s3KeySecretName). Filled in only in the copy of the settings
+   * given to the S3 client and to the export (src/secrets.ts), in settings
+   * from versions before the keychain was used, and in imported ones.
    */
   s3AccessKeyID: string;
-  /** Plaintext value, see s3AccessKeyID. */
+  /** The secret access key, see s3AccessKeyID. */
   s3SecretAccessKey: string;
   s3BucketName: string;
 
-  /** Name of the secret in Obsidian's keychain holding the access key ID; "" for none. */
+  /** Name of the secret in Obsidian's keychain holding the S3 key (both parts); "" for none. */
+  s3KeySecretName?: string;
+  /** @deprecated Version 0.6.x: name of a secret with the key ID alone. Only read by src/secrets.ts. */
   s3AccessKeyIDSecretName?: string;
-  /** Name of the secret in Obsidian's keychain holding the secret access key; "" for none. */
+  /** @deprecated Version 0.6.x: name of a secret with the secret access key alone. */
   s3SecretAccessKeySecretName?: string;
 
   forcePathStyle?: boolean;

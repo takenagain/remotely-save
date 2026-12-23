@@ -39,6 +39,10 @@ export class I18n {
     if (vars === undefined) {
       return this._get(key);
     }
-    return Mustache.render(this._get(key), vars);
+    // The texts are shown as plain text, so the values must not be turned
+    // into HTML entities (a quote would show as &quot;).
+    return Mustache.render(this._get(key), vars, undefined, {
+      escape: (value) => String(value),
+    });
   }
 }

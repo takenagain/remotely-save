@@ -18,7 +18,7 @@
  * still accepted. They carried part of the settings: only the transferable
  * settings they contain are applied, the rest is left as it is.
  *
- * Secrets: a link carries the VALUES of the access keys and the password
+ * Secrets: a link carries the VALUES of the S3 key and the password
  * (that is how a second device is set up), read from Obsidian's keychain at
  * export time (getExportableSettings()). Keychain names are device-local and
  * never exported. On import the values go into the receiving device's
@@ -36,11 +36,10 @@ import {
   type S3Config,
 } from "./baseTypes";
 import {
-  SECRET_FIELDS,
-  type SecretField,
   type SecretMigrationFailure,
   type SecretStore,
   getSecretName,
+  linkSecret,
   migrateSecrets,
   withResolvedSecrets,
 } from "./secrets";
@@ -61,6 +60,7 @@ export const TRANSFERABLE_KEYS = [
   "concurrency",
   "skipSizeLargerThan",
   "ignorePaths",
+  "syncHiddenFolders",
   "syncConfigDir",
 ] as const satisfies readonly (keyof RemotelySavePluginSettings)[];
 
@@ -240,19 +240,15 @@ export const parseSettingsLinkText = (
   return parseSettingsLink(params);
 };
 
-/** Whether a link sets (or, for version 2, resets) a secret's value. */
-const linkSetsSecret = (
-  link: SettingsLinkContent,
-  key: "password" | "s3AccessKeyID" | "s3SecretAccessKey"
-) => {
-  if (link.version === 2) {
-    return true;
-  }
-  if (key === "password") {
-    return key in link.data;
-  }
-  return isRecord(link.data.s3) && key in link.data.s3;
-};
+/** Whether a link sets (or, for version 2, resets) the S3 key. */
+const linkSetsS3Key = (link: SettingsLinkContent) =>
+  link.version === 2 ||
+  (isRecord(link.data.s3) &&
+    ("s3AccessKeyID" in link.data.s3 || "s3SecretAccessKey" in link.data.s3));
+
+/** Whether a link sets (or, for version 2, resets) the encryption password. */
+const linkSetsPassword = (link: SettingsLinkContent) =>
+  link.version === 2 || "password" in link.data;
 
 /**
  * The settings after applying an imported link. The current settings are
@@ -266,7 +262,15 @@ export const applySettingsLink = (
   current: RemotelySavePluginSettings,
   link: SettingsLinkContent
 ): RemotelySavePluginSettings => {
-  const next = cloneDeep(current) as unknown as UnknownRecord;
+  const settings = cloneDeep(current);
+  if (linkSetsS3Key(link)) {
+    linkSecret(settings, "s3Key", "");
+  }
+  if (linkSetsPassword(link)) {
+    linkSecret(settings, "password", "");
+  }
+
+  const next = settings as unknown as UnknownRecord;
   const nextS3 = next.s3 as UnknownRecord;
   const data = link.data;
   const dataS3 = isRecord(data.s3) ? data.s3 : {};
@@ -284,15 +288,6 @@ export const applySettingsLink = (
     } else if (link.version === 2) {
       nextS3[key] = DEFAULT_SETTINGS.s3[key];
     }
-  }
-  if (linkSetsSecret(link, "s3AccessKeyID")) {
-    nextS3.s3AccessKeyIDSecretName = "";
-  }
-  if (linkSetsSecret(link, "s3SecretAccessKey")) {
-    nextS3.s3SecretAccessKeySecretName = "";
-  }
-  if (linkSetsSecret(link, "password")) {
-    next.passwordSecretName = "";
   }
   // Values from the link are validated like values from disk.
   return normalizeSettings(next);
@@ -317,11 +312,10 @@ export const applySettingsLinkWithSecrets = (
   if (store === undefined) {
     return { settings: next, failures: [] };
   }
-  const preferredNames: Partial<Record<SecretField, string>> = {};
-  for (const field of SECRET_FIELDS) {
-    preferredNames[field] = getSecretName(current, field);
-  }
-  const res = migrateSecrets(next, store, preferredNames);
+  const res = migrateSecrets(next, store, {
+    s3Key: getSecretName(current, "s3Key"),
+    password: getSecretName(current, "password"),
+  });
   return { settings: res.settings, failures: res.failures };
 };
 

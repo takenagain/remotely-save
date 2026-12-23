@@ -22,8 +22,9 @@ const CHANGED_SETTING_LABELS: Record<string, TransItemType> = {
   "s3.s3Endpoint": "settings_s3_endpoint",
   "s3.s3Region": "settings_s3_region",
   "s3.s3BucketName": "settings_s3_bucketname",
-  "s3.s3AccessKeyID": "settings_s3_accesskeyid",
-  "s3.s3SecretAccessKey": "settings_s3_secretaccesskey",
+  // one entry for the user
+  "s3.s3AccessKeyID": "settings_s3_key",
+  "s3.s3SecretAccessKey": "settings_s3_key",
   "s3.remotePrefix": "settings_remoteprefix",
   "s3.forcePathStyle": "settings_s3_urlstyle",
   "s3.reverseProxyNoSignUrl": "settings_s3_reverse_proxy_no_sign_url",
@@ -111,9 +112,12 @@ export class ImportSettingsModal extends Modal {
     } else {
       contentEl.createEl("p", { text: t("modal_import_changes") });
       const ul = contentEl.createEl("ul");
-      for (const key of changed) {
+      const labels = changed.map((key) => {
         const label = CHANGED_SETTING_LABELS[key];
-        ul.createEl("li", { text: label !== undefined ? t(label) : key });
+        return label !== undefined ? t(label) : key;
+      });
+      for (const text of new Set(labels)) {
+        ul.createEl("li", { text });
       }
     }
 

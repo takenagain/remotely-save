@@ -41,8 +41,10 @@ import {
   type SecretMigrationFailure,
   SecretResolutionError,
   type SecretStore,
+  assertS3KeySet,
   getSecretStore,
   migrateSecrets,
+  removeLegacyS3Secrets,
   withResolvedSecrets,
 } from "./secrets";
 import { RemotelySaveSettingTab } from "./settings";
@@ -711,34 +713,40 @@ export default class RemotelySavePlugin extends Plugin {
   /**
    * A copy of the settings with the secret values read from the keychain,
    * for the S3 client and the sync engine. Throws SecretResolutionError when
-   * a secret named in the settings cannot be read.
+   * no S3 key is set, or when a secret named in the settings cannot be read.
    */
   getResolvedSettings(): RemotelySavePluginSettings {
-    return withResolvedSecrets(this.settings, this.getSecretStore());
+    const store = this.getSecretStore();
+    assertS3KeySet(this.settings, store);
+    return withResolvedSecrets(this.settings, store);
   }
 
   /**
-   * Plaintext secrets still in the settings go into the keychain (src/secrets.ts):
-   * each is read back before its plaintext is blanked, and the caller saves.
-   * A crash before the save leaves the plaintext in data.json; the next load
-   * finds the stored values and reuses their names.
+   * Secrets in an older form go into the keychain as they are kept now
+   * (src/secrets.ts): plaintext values in the settings, and an S3 key that
+   * version 0.6.x kept as two secrets. Each is read back before its old form is
+   * given up, and the caller saves. A crash before the save leaves the old form
+   * in data.json; the next load finds the stored values and reuses their names.
    */
   moveSecretsToKeychain() {
     const store = this.getSecretStore();
     if (store === undefined) {
       return;
     }
-    const res = migrateSecrets(this.settings, store);
+    const res = migrateSecrets(
+      removeLegacyS3Secrets(this.settings, store).settings,
+      store
+    );
     this.settings = res.settings;
     // Reported by onload() once i18n is ready.
     this.secretMigrationFailures = res.failures;
   }
 
-  /** Tell the user which secrets stay in data.json, and log why. */
+  /** Tell the user which secrets could not be moved, and log why. */
   reportSecretMigrationFailures(failures: SecretMigrationFailure[]) {
     for (const f of failures) {
       console.warn(
-        `${this.manifest.name}: ${f.field} stays in the plugin data file: ${f.message}`
+        `${this.manifest.name}: ${f.field} could not be moved to the keychain: ${f.message}`
       );
       new Notice(
         this.i18n.t("secrets_migration_failed", {
@@ -751,13 +759,9 @@ export default class RemotelySavePlugin extends Plugin {
   }
 
   secretFieldLabel(field: SecretField): string {
-    const key: TransItemType =
-      field === "accessKeyId"
-        ? "settings_s3_accesskeyid"
-        : field === "secretAccessKey"
-          ? "settings_s3_secretaccesskey"
-          : "settings_password";
-    return this.i18n.t(key);
+    return this.i18n.t(
+      field === "s3Key" ? "settings_s3_key" : "settings_password"
+    );
   }
 
   /** User-facing text for a SecretResolutionError, else undefined. */
@@ -777,6 +781,10 @@ export default class RemotelySavePlugin extends Plugin {
         return this.i18n.t("secrets_error_empty", vars);
       case "no_store":
         return this.i18n.t("secrets_error_no_store", vars);
+      case "not_s3_key":
+        return this.i18n.t("secrets_error_not_s3_key", vars);
+      case "unset":
+        return this.i18n.t("secrets_error_unset", vars);
     }
   }
 

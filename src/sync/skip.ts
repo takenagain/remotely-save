@@ -108,6 +108,15 @@ const ancestorsOf = (key: string): string[] => {
   return res;
 };
 
+/**
+ * What an ignorePaths expression is tested against: the path itself, and every folder above it
+ * with a trailing "/", so that an expression for a folder covers everything in it.
+ */
+export const ignoreCandidates = (key: string): string[] => [
+  key,
+  ...ancestorsOf(key),
+];
+
 /** S8 path safety. A file key must not end with "/". */
 export const isInvalidKey = (key: string, isFile: boolean): boolean => {
   if (key === "" || key.startsWith("/") || key.includes("\\")) {
@@ -216,7 +225,7 @@ export const applySkipRules: ApplySkipRulesFn = (input) => {
       return "plugin_debug_folder";
     }
     if (compiled.regexes.length > 0) {
-      const candidates = [key, ...ancestorsOf(key)];
+      const candidates = ignoreCandidates(key);
       if (compiled.regexes.some((re) => candidates.some((c) => re.test(c)))) {
         return "ignore_paths";
       }

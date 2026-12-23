@@ -5,29 +5,23 @@
 import { type App, Modal, Notice, Setting } from "obsidian";
 import type { TransItemType } from "./i18n";
 import type RemotelySavePlugin from "./main"; // unavoidable
-import { stringToFragment } from "./misc";
-import { hasEncryptionPassword } from "./secrets";
-
-/**
- * The new password: a secret in Obsidian's keychain (its name, "" for no
- * password), or, without a keychain, the password itself.
- */
-export type PasswordChange = { secretName: string } | { password: string };
+import { linkSecret } from "./secrets";
 
 export class PasswordModal extends Modal {
   plugin: RemotelySavePlugin;
-  change: PasswordChange;
-  encryptionMethodSetting: Setting;
+  /** Name of the secret in Obsidian's keychain with the new password; "" for no password. */
+  newSecretName: string;
+  readonly onChanged: () => void;
   constructor(
     app: App,
     plugin: RemotelySavePlugin,
-    change: PasswordChange,
-    encryptionMethodSetting: Setting
+    newSecretName: string,
+    onChanged: () => void
   ) {
     super(app);
     this.plugin = plugin;
-    this.change = change;
-    this.encryptionMethodSetting = encryptionMethodSetting;
+    this.newSecretName = newSecretName;
+    this.onChanged = onChanged;
   }
 
   onOpen() {
@@ -69,20 +63,11 @@ export class PasswordModal extends Modal {
       .addButton((button) => {
         button.setButtonText(t("modal_password_secondconfirm"));
         button.onClick(async () => {
-          if ("secretName" in this.change) {
-            this.plugin.settings.passwordSecretName = this.change.secretName;
-            this.plugin.settings.password = "";
-          } else {
-            this.plugin.settings.password = this.change.password;
-            this.plugin.settings.passwordSecretName = "";
-          }
-          this.encryptionMethodSetting.settingEl.toggleClass(
-            "settings-encryption-method-hide",
-            !hasEncryptionPassword(this.plugin.settings)
-          );
+          linkSecret(this.plugin.settings, "password", this.newSecretName);
           await this.plugin.saveSettings();
           new Notice(t("modal_password_notice"));
           this.close();
+          this.onChanged();
         });
         button.setClass("password-second-confirm");
       })
@@ -92,44 +77,6 @@ export class PasswordModal extends Modal {
           this.close();
         });
       });
-  }
-
-  onClose() {
-    const { contentEl } = this;
-    contentEl.empty();
-  }
-}
-
-export class EncryptionMethodModal extends Modal {
-  plugin: RemotelySavePlugin;
-  constructor(app: App, plugin: RemotelySavePlugin) {
-    super(app);
-    this.plugin = plugin;
-  }
-
-  onOpen() {
-    const { contentEl } = this;
-
-    const t = (x: TransItemType, vars?: any) => {
-      return this.plugin.i18n.t(x, vars);
-    };
-
-    contentEl.createEl("h2", { text: t("modal_encryptionmethod_title") });
-    t("modal_encryptionmethod_shortdesc")
-      .split("\n")
-      .forEach((val) => {
-        contentEl.createEl("p", {
-          text: stringToFragment(val),
-        });
-      });
-
-    new Setting(contentEl).addButton((button) => {
-      button.setButtonText(t("confirm"));
-      button.onClick(async () => {
-        this.close();
-      });
-      button.setClass("encryptionmethod-second-confirm");
-    });
   }
 
   onClose() {

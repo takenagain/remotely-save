@@ -245,6 +245,7 @@ describe("Settings model: settings links", () => {
       encryptionMethod: "rclone-base64",
       protectModifyPercentage: 10,
       ignorePaths: ["^\\.obsidian/plugins/remotely-save/"],
+      syncHiddenFolders: [".smart-env"],
       syncConfigDir: true,
       currLogLevel: "debug",
     });
@@ -269,6 +270,7 @@ describe("Settings model: settings links", () => {
     assert.equal(res.password, from.password);
     assert.equal(res.protectModifyPercentage, 10);
     assert.deepEqual(res.ignorePaths, from.ignorePaths);
+    assert.deepEqual(res.syncHiddenFolders, [".smart-env"]);
     assert.equal(res.syncConfigDir, true);
     // missing from the link = default on the exporting device
     assert.equal(res.syncDirection, "bidirectional");
@@ -286,7 +288,7 @@ describe("Settings model: settings links", () => {
   });
 
   it("keeps the QR payload small", () => {
-    const link = buildSettingsLink(source(), "frannas-obsidian");
+    const link = buildSettingsLink(source(), "an example vault");
     // version 19 at error correction L holds 792 bytes
     assert.ok(link.length < 700, `link is ${link.length} characters`);
   });
@@ -347,14 +349,24 @@ describe("Settings model: settings links", () => {
 describe("Settings model: syncHiddenFolders", () => {
   it("keeps only top-level names that start with a dot", () => {
     assert.deepEqual(
-      asHiddenFolderList([" .smart-env/ ", ".smart-env", "notes", ".a/b", ".", "..", 3, ".trash"]),
+      asHiddenFolderList([
+        " .smart-env/ ",
+        ".smart-env",
+        "notes",
+        ".a/b",
+        ".",
+        "..",
+        3,
+        ".trash",
+      ]),
       [".smart-env", ".trash"]
     );
   });
   it("defaults to none and reaches the engine settings", () => {
     assert.deepEqual(normalizeSettings({}).syncHiddenFolders, []);
     assert.deepEqual(
-      toEngineSettings(normalizeSettings({ syncHiddenFolders: [".smart-env"] })).syncHiddenFolders,
+      toEngineSettings(normalizeSettings({ syncHiddenFolders: [".smart-env"] }))
+        .syncHiddenFolders,
       [".smart-env"]
     );
   });

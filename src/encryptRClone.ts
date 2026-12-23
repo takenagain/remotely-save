@@ -13,7 +13,6 @@ interface RecvMsg {
   error?: any;
 }
 
-export const getSizeFromOrigToEnc = encryptedSize;
 
 export class CipherRclone {
   readonly password: string;

@@ -22,8 +22,7 @@ export const DEFAULT_S3_CONFIG: S3Config = {
   s3AccessKeyID: "",
   s3SecretAccessKey: "",
   s3BucketName: "",
-  s3AccessKeyIDSecretName: "",
-  s3SecretAccessKeySecretName: "",
+  s3KeySecretName: "",
   forcePathStyle: false,
   remotePrefix: "",
   reverseProxyNoSignUrl: "",
@@ -139,14 +138,7 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
     s3AccessKeyID: asString(src.s3AccessKeyID, d.s3AccessKeyID),
     s3SecretAccessKey: asString(src.s3SecretAccessKey, d.s3SecretAccessKey),
     s3BucketName: asString(src.s3BucketName, d.s3BucketName),
-    s3AccessKeyIDSecretName: asString(
-      src.s3AccessKeyIDSecretName,
-      d.s3AccessKeyIDSecretName!
-    ),
-    s3SecretAccessKeySecretName: asString(
-      src.s3SecretAccessKeySecretName,
-      d.s3SecretAccessKeySecretName!
-    ),
+    s3KeySecretName: asString(src.s3KeySecretName, d.s3KeySecretName!),
     forcePathStyle: asBool(src.forcePathStyle, d.forcePathStyle!),
     remotePrefix: asString(src.remotePrefix, d.remotePrefix!),
     reverseProxyNoSignUrl: asString(
@@ -166,8 +158,8 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
  * - `conflictAction` keeps `keep_newer` or `keep_larger`; anything else
  *   (including `smart_conflict`) becomes `keep_newer` (C2).
  * - `concurrency` is clamped to 1 to 20, `protectModifyPercentage` to 0 to 100.
- * - The secrets keep both forms: a plaintext value (older Obsidian, or not yet
- *   moved) and the name of a secret in Obsidian's keychain (src/secrets.ts).
+ * - The secrets keep both forms: a plaintext value (not moved yet) and the name of a
+ *   secret in Obsidian's keychain (src/secrets.ts).
  * - Keys this version does not know, and dropped keys (DESIGN.md 14.3, for example the
  *   settings of removed remote services), are kept untouched and ignored.
  *

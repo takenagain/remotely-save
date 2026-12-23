@@ -8,15 +8,7 @@
   font-weight: bold;
 }
 
-.encryptionmethod-second-confirm {
-  font-weight: bold;
-}
-
 .settings-percentage-custom-hide {
-  display: none;
-}
-
-.settings-encryption-method-hide {
   display: none;
 }
 
@@ -42,22 +34,229 @@
   flex-shrink: 0;
 }
 
+/* Title row: stays in view while the settings scroll. The tab itself is what scrolls, and its own
+   padding at the top would push the row down: the row has that padding instead. */
+
+.vertical-tab-content.remotely-save-settings,
+.is-phone
+  .modal.mod-sidebar-layout
+  .modal-content
+  .vertical-tab-content.remotely-save-settings {
+  padding-top: 0;
+  /* keeps a field that gets the focus out from under the title row */
+  scroll-padding-top: 80px;
+}
+
 .remotely-save-settings-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  /* the tab's own color, which depends on the platform and the theme */
+  background-color: inherit;
+  padding: var(--size-4-3, 12px) 0;
+}
+
+/* Obsidian's own title bar covers the top of the tab on phones, and has the title */
+.is-phone .remotely-save-settings-header {
+  padding-top: var(--modal-header-height, 60px);
+}
+
+.is-phone .remotely-save-settings-title {
+  visibility: hidden;
+}
+
+.is-phone
+  .modal.mod-sidebar-layout
+  .modal-content
+  .vertical-tab-content.remotely-save-settings {
+  scroll-padding-top: calc(var(--modal-header-height, 60px) + 80px);
+}
+
+.remotely-save-settings-title-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--size-4-2, 8px);
+  gap: var(--size-4-1, 4px);
+  /* in line with the headings and the controls below */
+  padding-inline: var(--size-4-4, 16px) var(--size-4-3, 12px);
 }
 
-.remotely-save-settings-header .remotely-save-settings-title {
-  margin: 0;
+/* The close button of the settings dialog sits in this corner on tablets */
+.is-tablet .remotely-save-settings-title-row {
+  padding-inline-end: var(--size-4-8, 32px);
+}
+
+.remotely-save-settings-title {
+  flex: 1 1 auto;
   min-width: 0;
+  font-size: var(--font-ui-large, 20px);
+  font-weight: var(--font-semibold, 600);
 }
 
-.remotely-save-settings-header .extra-setting-button {
+.remotely-save-settings-title-row .extra-setting-button {
   flex: 0 0 auto;
-  /* Obsidian 1.15 hides h1 in settings tabs: keep the button at the end of the row. */
-  margin-inline-start: auto;
+}
+
+/* Connectivity check: result next to the icon, the reason of a failure below */
+
+.remotely-save-check-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+}
+
+.remotely-save-check-status[data-state="ok"],
+.remotely-save-check[data-state="ok"] {
+  color: var(--text-success);
+}
+
+.remotely-save-check-status[data-state="failed"],
+.remotely-save-check[data-state="failed"] {
+  color: var(--text-error);
+}
+
+.remotely-save-check[data-state="running"] svg {
+  animation: remotely-save-spin 1s linear infinite;
+}
+
+@keyframes remotely-save-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.remotely-save-check-error {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2, 8px);
+  margin-top: var(--size-4-2, 8px);
+  padding: var(--size-4-2, 8px) var(--size-4-2, 8px) var(--size-4-2, 8px)
+    var(--size-4-3, 12px);
+  border: 1px solid var(--text-error);
+  border-radius: var(--radius-m, 8px);
+}
+
+.remotely-save-check-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 30vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-size: var(--font-ui-smaller, 12px);
+  user-select: text;
+}
+
+/* "?" with the explanation of a setting */
+
+.remotely-save-help {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+}
+
+.setting-item-name .remotely-save-help {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline-start: var(--size-2-2, 4px);
+}
+
+.tooltip.remotely-save-help-tooltip {
+  max-width: min(400px, calc(100vw - 32px));
+  text-align: start;
+}
+
+/* S3 key: what is in use now */
+
+.remotely-save-s3-key-current {
+  min-width: 0;
+  text-align: end;
+  font-size: var(--font-ui-small, 13px);
+  line-height: var(--line-height-tight, 1.3);
+  overflow-wrap: anywhere;
+}
+
+.remotely-save-s3-key-detail {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+}
+
+.remotely-save-s3-key-current.is-invalid .remotely-save-s3-key-detail,
+.remotely-save-form-error {
+  color: var(--text-error);
+}
+
+.remotely-save-form-error:empty {
+  display: none;
+}
+
+/* Path lists: one row per entry */
+
+.remotely-save-path-list {
+  flex: 1 1 100%;
+  min-width: 0;
+  text-align: start;
+}
+
+.remotely-save-path-row {
+  display: grid;
+  grid-template-columns: var(--icon-s, 16px) minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: var(--size-4-2, 8px);
+  margin-bottom: var(--size-4-1, 4px);
+}
+
+.remotely-save-path-state {
+  --icon-size: var(--icon-s, 16px);
+  display: inline-flex;
+  color: var(--text-success);
+}
+
+.remotely-save-path-row.is-invalid .remotely-save-path-state,
+.remotely-save-path-error {
+  color: var(--text-error);
+}
+
+.remotely-save-path-code,
+.remotely-save-settings input.remotely-save-path-code[type="text"] {
+  font-family: var(--font-monospace);
+}
+
+p.remotely-save-path-code {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.remotely-save-path-count {
+  font-size: var(--font-ui-smaller, 12px);
+  white-space: nowrap;
+}
+
+.remotely-save-path-count.is-none {
+  color: var(--text-muted);
+}
+
+.remotely-save-path-error {
+  grid-column: 2 / -1;
+  padding: var(--size-2-1, 2px) 0 var(--size-2-2, 4px);
+  font-size: var(--font-ui-smaller, 12px);
+}
+
+.remotely-save-path-error:empty {
+  display: none;
+}
+
+.remotely-save-path-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2, 8px) var(--size-4-3, 12px);
+  margin-top: var(--size-4-2, 8px);
+}
+
+.remotely-save-path-footer .setting-item-description {
+  flex: 1 1 200px;
+  padding-top: 0;
+}
+
+.remotely-save-path-files {
+  overflow-wrap: anywhere;
 }
 
 .remotely-save-warning {
@@ -130,7 +329,6 @@
   padding: 0 var(--size-4-3, 12px) var(--size-4-2, 8px);
 }
 
-.remotely-save-paths-textarea,
 .remotely-save-import-field {
   font-family: var(--font-monospace);
   width: 100%;
@@ -138,7 +336,16 @@
   resize: vertical;
 }
 
-/* Rows whose control is a text area: the control always goes under the label */
+/* The explanations are behind the "?", so a setting is one line wherever it fits.
+   (Obsidian stacks label and control in columns up to 400px wide.) */
+@container (min-width: 401px) {
+  .remotely-save-settings
+    .setting-item:not(.setting-item-heading):not(.remotely-save-stacked) {
+    align-items: center;
+  }
+}
+
+/* Rows whose control is a list: the control always goes under the label */
 .remotely-save-settings .setting-item.remotely-save-stacked {
   flex-wrap: wrap;
 }
@@ -276,6 +483,37 @@
     .setting-item-control
     button:not(.clickable-icon) {
     flex: 0 0 auto;
+    width: auto;
+  }
+}
+
+/* Where Obsidian itself puts the control under the label. It gives every dropdown and button the
+   full width there, which would push the "?" to a line of its own: they share the line instead. */
+@container (max-width: 400px) {
+  .remotely-save-settings .setting-item .setting-item-control select {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .remotely-save-settings
+    .setting-item
+    .setting-item-control
+    button:not(.clickable-icon) {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  .remotely-save-settings .remotely-save-s3-key-current {
+    flex: 1 1 60%;
+    text-align: start;
+  }
+
+  .remotely-save-settings
+    .remotely-save-s3-key.setting-item
+    .setting-item-control
+    button:not(.clickable-icon) {
+    flex: 1 1 30%;
     width: auto;
   }
 }
