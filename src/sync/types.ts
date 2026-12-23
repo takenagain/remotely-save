@@ -36,7 +36,7 @@ export type LegacyConflictAction = "smart_conflict";
 export type DeleteDestination = "system" | "obsidian";
 
 /** Encryption part of the remote identity. "none" when the password is empty. */
-export type EncryptionMode = "none" | "rclone-base64" | "openssl-base64";
+export type EncryptionMode = "none" | "rclone-base64";
 
 export type SettingsUiGroup = "basic" | "advanced";
 
@@ -261,7 +261,7 @@ export interface RemoteFile {
   token: string;
   /** Bytes stored on the remote (encrypted size). */
   storedSize: number;
-  /** Exact plain size when derivable (no encryption, or rclone); undefined for openssl. */
+  /** Exact plain size when derivable (no encryption, or rclone); undefined otherwise. */
   plainSize?: number;
   /** Server last-modified time (seconds precision on S3). */
   lastModifiedMs: number;

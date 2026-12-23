@@ -15,7 +15,7 @@ export const createS3RemoteStore = (
   encryptionMethod: CipherMethodType
 ): S3RemoteStore => {
   const s3 = new FakeFsS3(s3Config);
-  const cipher = new FakeFsEncrypt(s3, password ?? "", encryptionMethod);
+  const cipher = new FakeFsEncrypt(s3, password ?? "");
   return new S3RemoteStore(s3Config, password ?? "", encryptionMethod, {
     client: s3.s3Client,
     cipher,

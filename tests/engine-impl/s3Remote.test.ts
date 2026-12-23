@@ -363,11 +363,6 @@ describe("Engine impl: S3 adapter", () => {
       }
     );
     assert.throws(() => bad.describe());
-    const openssl = new S3RemoteStore(cfg(), "pw", "openssl-base64", {
-      client: mockClient(() => ({})),
-      cipher: stubCipher(),
-    });
-    assert.throws(() => openssl.describe(), /openssl/);
   });
 
   it("A11: a request without an answer times out as a network error", async () => {

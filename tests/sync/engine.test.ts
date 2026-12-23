@@ -3,8 +3,8 @@
  * executor T-EX-01 to T-EX-13, history T-HI-01 to T-HI-04), amended by AMENDMENTS-1:
  * A2 (remote losers to the local trash), A4 (identity-tagged base), A7 (probe results persist,
  * per-key probe failures), A8 (per-key first sync, repeated-skip warning), A9 (ETag
- * normalisation, PUT without ETag), A13 (millisecond quick check, byte compare), A14 (openssl
- * aborts), A15 (iCloud placeholder).
+ * normalisation, PUT without ETag), A13 (millisecond quick check, byte compare), A14 (RClone
+ * Crypt is the only encryption method), A15 (iCloud placeholder).
  */
 import { strict as assert } from "assert";
 import { canonicalIdentity } from "../../src/sync/identity";
@@ -87,9 +87,9 @@ describe("sync/identity: canonicalIdentity (T-HI-01)", () => {
 
   it("encryption: empty password gives none; a password gives the method", () => {
     assert.equal(raw({ password: "" }).encryption, "none");
-    assert.equal(raw({ password: "" , encryptionMethod: "openssl-base64" }).encryption, "none");
+    assert.equal(raw({ password: "" , encryptionMethod: "unknown" }).encryption, "none");
     assert.equal(raw().encryption, "rclone-base64");
-    assert.equal(raw({ encryptionMethod: "openssl-base64" }).encryption, "openssl-base64");
+    assert.throws(() => raw({ encryptionMethod: "openssl-base64" }), /unknown/);
   });
 
   it("the identity carries no secret", () => {
@@ -916,17 +916,6 @@ describe("sync/engine: repeated skips warn (A8)", () => {
       assert.equal(warned, i >= 5, `run ${i}: warning ${warned}`);
       w.clock.advance(60_000);
     }
-  });
-});
-
-describe("sync/engine: unsupported encryption (A14)", () => {
-  it("openssl-base64 aborts with config_invalid", async () => {
-    const w = new World({ encryption: "openssl-base64", password: "pw" });
-    const A = w.device("A");
-    A.local.put("a.md", "a");
-    w.bucket.seed("b.md", "b");
-    const run = await sync(A);
-    assertAbortedClean(run, "config_invalid");
   });
 });
 

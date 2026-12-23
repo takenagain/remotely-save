@@ -449,20 +449,6 @@ describe("Engine impl: runSync end to end", () => {
     assert.equal(remote.calls.writeMarker ?? 0, 0);
   });
 
-  it("A14: openssl-base64 aborts with config_invalid", async () => {
-    const clock = new FakeClock();
-    const remote = new MemRemote(clock, {
-      kind: "s3",
-      endpoint: "https://s3.example.invalid",
-      bucket: "bucket",
-      prefix: "vault/",
-      encryption: "openssl-base64",
-    });
-    const r = await sync(makeDevice(clock, remote));
-    assert.equal(r.abortReason, "config_invalid");
-    assert.equal(remote.calls.list ?? 0, 0);
-  });
-
   it("A4: base records of another identity are never used", async () => {
     const clock = new FakeClock();
     const remote = new MemRemote(clock);

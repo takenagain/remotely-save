@@ -3,7 +3,6 @@ import type { Vault } from "obsidian";
 
 import emojiRegex from "emoji-regex";
 import { base32 } from "rfc4648";
-import XRegExp from "xregexp";
 
 declare global {
   interface Window {
@@ -120,50 +119,8 @@ export const copyArrayBuffer = (src: ArrayBuffer) => {
   return dst;
 };
 
-/**
- * https://stackoverflow.com/questions/43131242
- * @param hex
- * @returns
- */
-export const hexStringToTypedArray = (hex: string) => {
-  const f = hex.match(/[\da-f]{2}/gi);
-  if (f === null) {
-    throw Error(`input ${hex} is not hex, no way to transform`);
-  }
-  return new Uint8Array(f.map((h) => Number.parseInt(h, 16)));
-};
-
 export const base64ToBase32 = (a: string) => {
   return base32.stringify(Buffer.from(a, "base64"));
-};
-
-export const base64ToBase64url = (a: string, pad = false) => {
-  let b = a.replace(/\+/g, "-").replace(/\//g, "_");
-  if (!pad) {
-    b = b.replace(/=/g, "");
-  }
-  return b;
-};
-
-/**
- * iOS Safari could decrypt string with invalid password!
- * So we need an extra way to test the decrypted result.
- * One simple way is testing the result are "valid", printable chars or not.
- *
- * https://stackoverflow.com/questions/6198986
- * https://www.regular-expressions.info/unicode.html
- * Manual test shows that emojis like '🍎' match '\\p{Cs}',
- * so we need to write the regrex in a form that \p{C} minus \p{Cs}
- * @param a
- */
-export const isVaildText = (a: string) => {
-  if (a === undefined) {
-    return false;
-  }
-  // If the regex matches, the string is invalid.
-  return !XRegExp("\\p{Cc}|\\p{Cf}|\\p{Co}|\\p{Cn}|\\p{Zl}|\\p{Zp}", "A").test(
-    a
-  );
 };
 
 /**

@@ -352,12 +352,6 @@ describe("sync/scenario: encryption settings (T-SC-07, A3, A14)", () => {
     assert.ok(w.bucket.marker);
   });
 
-  it("A14: openssl-base64 aborts with config_invalid", async () => {
-    const w = new World({ encryption: "openssl-base64", password: "pw", marker: false });
-    const A = w.device("A");
-    A.local.put("a.md", "a");
-    assertAbortedClean(await sync(A), "config_invalid");
-  });
 });
 
 // ---------------------------------------------------------------------------

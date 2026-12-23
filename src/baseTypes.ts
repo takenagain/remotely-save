@@ -50,7 +50,11 @@ export interface S3Config {
 /** The three sync modes (docs/engine/REQUIREMENTS.md M1, legacy values mapped by M8). */
 export type SyncModeType = "bidirectional" | "pull" | "push";
 
-export type CipherMethodType = "rclone-base64" | "openssl-base64" | "unknown";
+/**
+ * The only encryption method. The value is stored in the settings and is part of the sync
+ * identity (the marker file and the identity hash), so it must never be renamed.
+ */
+export type CipherMethodType = "rclone-base64";
 
 export interface RemotelySavePluginSettings {
   s3: S3Config;

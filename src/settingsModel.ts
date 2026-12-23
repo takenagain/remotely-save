@@ -42,11 +42,6 @@ export const CONFLICT_ACTIONS: readonly ConflictActionType[] = [
   "keep_larger",
 ];
 
-const CIPHER_METHODS: readonly CipherMethodType[] = [
-  "rclone-base64",
-  "openssl-base64",
-];
-
 const DELETE_DESTINATIONS = ["system", "obsidian"] as const;
 
 export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
@@ -189,20 +184,9 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
     d.passwordSecretName!
   );
 
-  let encryptionMethod: CipherMethodType;
-  if (
-    typeof src.encryptionMethod === "string" &&
-    (CIPHER_METHODS as readonly string[]).includes(src.encryptionMethod)
-  ) {
-    encryptionMethod = src.encryptionMethod as CipherMethodType;
-  } else {
-    // Settings from versions before the method could be chosen: an existing
-    // password was used with the old OpenSSL format.
-    encryptionMethod =
-      password === "" && passwordSecretName === ""
-        ? "rclone-base64"
-        : "openssl-base64";
-  }
+  // RClone Crypt is the only method, whatever is stored. A bucket that still holds
+  // OpenSSL-encrypted files stops the sync with decrypt_failed before anything is changed.
+  const encryptionMethod: CipherMethodType = "rclone-base64";
 
   const known: RemotelySavePluginSettings = {
     s3: normalizeS3Config(src.s3),

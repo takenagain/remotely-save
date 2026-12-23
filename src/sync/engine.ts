@@ -220,12 +220,6 @@ const runLocked = async (
   } catch (e) {
     return abort("config_invalid", errorMessage(e));
   }
-  if (identity.encryption === "openssl-base64") {
-    return abort(
-      "config_invalid",
-      "the openssl-base64 encryption method is not supported by this sync engine"
-    );
-  }
   const allowGuardOverride =
     options.allowGuardOverride === true && ctx.trigger === "manual";
   if (options.allowGuardOverride === true && !allowGuardOverride) {

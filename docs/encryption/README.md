@@ -1,8 +1,5 @@
 # Encryption
 
-Currently (March 2024), Remotely Save supports two end to end encryption format:
+Remotely Save supports one end to end encryption format: the [RClone Crypt](./rclone.md) format, with base64 file names.
 
-1. [RClone Crypt](./rclone.md) format, which is the recommend way now.
-2. [OpenSSL enc](./openssl.md) format
-
-Here is also the [comparation](./comparation.md).
+The OpenSSL enc format of the original plugin was removed in version 0.7.0. A bucket that still holds OpenSSL-encrypted files stops the sync with `decrypt_failed` before anything is changed.

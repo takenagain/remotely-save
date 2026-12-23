@@ -370,15 +370,14 @@ export type RemoteOp =
   | "readMarker"
   | "writeMarker";
 
-/** Size models (DESIGN.md 3.2): plain size derivable for none and rclone, unknown for openssl. */
+/** Size models (DESIGN.md 3.2): plain size derivable for none and rclone. */
 export function storedSizeFor(enc: EncryptionMode, n: number): number {
   if (enc === "none") return n;
-  if (enc === "rclone-base64") return 32 + n + 16 * Math.ceil(n / 65536);
-  return 16 + (Math.floor(n / 16) + 1) * 16;
+  return 32 + n + 16 * Math.ceil(n / 65536);
 }
 
-export function plainSizeFor(enc: EncryptionMode, n: number): number | undefined {
-  return enc === "openssl-base64" ? undefined : n;
+export function plainSizeFor(_enc: EncryptionMode, n: number): number {
+  return n;
 }
 
 /** The marker check value of a cipher: for the fakes, a keyed hash of the fixed name. */

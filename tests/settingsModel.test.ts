@@ -85,8 +85,8 @@ describe("Settings model: normalizeSettings", () => {
     assert.equal(res.protectModifyPercentage, 100);
     assert.equal(res.concurrency, 5);
     assert.deepEqual(res.ignorePaths, ["^private/"]);
-    // a password from before the method could be chosen means OpenSSL
-    assert.equal(res.encryptionMethod, "openssl-base64");
+    // the stored method is ignored: RClone Crypt is the only method
+    assert.equal(res.encryptionMethod, "rclone-base64");
 
     assert.equal(res.s3.s3Endpoint, "s3.example.invalid");
     assert.equal(res.s3.s3SecretAccessKey, "fake-secret-access-key");
@@ -97,6 +97,20 @@ describe("Settings model: normalizeSettings", () => {
     assert.equal(res.s3.partsConcurrency, 7);
     assert.equal(res.s3.useAccurateMTime, true);
     assert.equal("generateFolderObject" in res.s3, false);
+  });
+
+  it("always returns rclone-base64 as the encryption method", () => {
+    const cases: unknown[] = [
+      // missing, with a password
+      { password: "pw" },
+      { password: "pw", encryptionMethod: "unknown" },
+      { password: "pw", encryptionMethod: "openssl-base64" },
+      // OpenSSL without a password
+      { encryptionMethod: "openssl-base64" },
+    ];
+    for (const raw of cases) {
+      assert.equal(normalizeSettings(raw).encryptionMethod, "rclone-base64");
+    }
   });
 
   it("keeps dropped keys as they are and gives them no default (DESIGN.md 14.3)", () => {

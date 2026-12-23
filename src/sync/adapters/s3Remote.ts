@@ -9,7 +9,7 @@
  * encryption, a single PutObject with the same ContentType and `MTime`/`CTime` metadata.
  *
  * AMENDMENTS-1: tokens are normalised ETags (A9), the encryption marker lives next to the prefix
- * (A3), every request has a timeout (A11), and openssl-base64 is refused in describe() (A14).
+ * (A3), every request has a timeout (A11), and RClone Crypt is the only encryption method (A14).
  */
 
 import {
@@ -219,11 +219,6 @@ export class S3RemoteStore implements RemoteStore {
       .map(([n]) => n);
     if (missing.length > 0) {
       throw new Error(`missing S3 settings: ${missing.join(", ")}`);
-    }
-    if (this.encrypted && this.encryptionMethod === "openssl-base64") {
-      throw new Error(
-        "the openssl-base64 encryption method is not supported by this sync engine"
-      );
     }
     return canonicalIdentity({
       endpoint: c.s3Endpoint,

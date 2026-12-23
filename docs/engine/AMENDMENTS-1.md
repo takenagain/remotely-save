@@ -110,8 +110,10 @@ server times never prove equality on their own.
 
 ## A14. Encryption methods [15]
 This engine supports `rclone-base64` and no encryption (only for an empty or marker-confirmed
-unencrypted remote, per A3). `openssl-base64` aborts with `config_invalid`: its random name salt
-makes absence checks and pre-upload checks meaningless.
+unencrypted remote, per A3). Version 0.7.0 removed the OpenSSL enc format, whose random name salt
+made absence checks and pre-upload checks meaningless. Settings always give `rclone-base64`, so a
+bucket that still holds OpenSSL-encrypted files stops with `decrypt_failed` before anything is
+changed.
 
 ## A15. Test fakes and spec fixes [16, 17]
 - `MemLocal` gets modes for a case-insensitive filesystem and for NFC/NFD-normalising filesystems,

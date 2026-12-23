@@ -194,7 +194,7 @@ in skip-rule ancestor matching.
 - `LocalFile`: `key`, `size` (bytes), `mtimeMs` (integer ms), `ctimeMs?`.
 - `RemoteFile`: `key` (plain), `token` (ETag verbatim, quotes included; fallback in section 4.2),
   `storedSize` (bytes stored, that is encrypted size), `plainSize?` (exact plain size when
-  derivable: no encryption, or rclone via `decryptedSize`; `undefined` for openssl),
+  derivable: no encryption, or rclone via `decryptedSize`; `undefined` otherwise),
   `lastModifiedMs` (server time, seconds precision), and `clientMtimeMs?` (from user metadata;
   only known after HEAD or GET).
 - `LocalListing`: `files`, `folders` (keys with trailing `/`, used for type-conflict detection
@@ -228,7 +228,7 @@ RemoteIdentity {
   endpoint     // trimmed, "https://" added if no scheme, lower-cased, trailing "/" removed
   bucket       // trimmed
   prefix       // simpleTransRemotePrefix semantics: "" or "a/b/" (no leading "/", one trailing "/")
-  encryption   // "none" if password is empty, else "rclone-base64" | "openssl-base64"
+  encryption   // "none" if password is empty, else "rclone-base64"
 }
 identityHash = hex(SHA-256(UTF-8(
   "remotely-save-engine/identity/v1\n" + endpoint + "\n" + bucket + "\n" + prefix + "\n" + encryption)))
@@ -725,7 +725,7 @@ files are Apache-2.0.
     (reason `junk`); the rest are decrypted with `_decryptName`, and any failure throws
     (`crypto`);
   - `plainSize`: `Size` without encryption; `decryptedSize(Size)` for rclone (a throw gives
-    `undefined` plus a warning); `undefined` for openssl;
+    `undefined` plus a warning);
   - `token`: `ETag`, else the fallback (section 4.2).
 
   A map from plain key to raw key is kept for writes and deletes. Plain keys produced twice are
@@ -843,7 +843,7 @@ owner can delete it by hand.
 | `s3.remotePrefix` | string | `""` | advanced | adapter, identity |
 | `s3.forcePathStyle` | boolean | `false` | advanced | adapter |
 | `s3.reverseProxyNoSignUrl` | string | `""` | advanced | adapter (transport) |
-| `encryptionMethod` | `"rclone-base64" \| "openssl-base64"` | `rclone-base64` | advanced | adapter, identity. Legacy `unknown` with a non-empty password gives `config_invalid`. |
+| `encryptionMethod` | `"rclone-base64"` | `rclone-base64` | advanced | adapter, identity. Any stored value is normalised to `rclone-base64` (settingsModel.ts). |
 | `autoRunEveryMilliseconds` | number | `-1` | basic | plugin |
 | `initRunAfterMilliseconds` | number | `-1` | basic | plugin |
 | `syncOnSaveAfterMilliseconds` | number | `-1` | basic | plugin |
@@ -1044,7 +1044,7 @@ available, else a stub cipher):
 - **T-AD-03** Decryption failure aborts. Raw junk names go to `skippedRaw`. Duplicates are
   reported.
 - **T-AD-04** `plainSize`: equals `Size` without a password; equals `decryptedSize` for rclone
-  (and `undefined` plus a warning on a throw); `undefined` for openssl.
+  (and `undefined` plus a warning on a throw).
 - **T-AD-05** Metadata mtime parsing (as T-PR-02) from HEAD and GET.
 - **T-AD-06** Write: one `PutObjectCommand`; metadata `MTime` and `CTime` as decimal seconds;
   token from the response ETag; no conditional headers while `conditionalWrites` is false.

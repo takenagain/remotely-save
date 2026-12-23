@@ -10,12 +10,6 @@ Reasonable tests are also ported from official RClone code, to ensure the compat
 
 **ALWAYS BACKUP YOUR VAULT MANUALLY!!!**
 
-If you switch between RClone Crypt format and OpenSSL enc format, you have to delete the cloud vault files **manually** and **fully**, so that the plugin can re-sync (i.e. re-upload) the newly encrypted versions to the cloud.
-
-## Comparation between encryption formats
-
-See the doc [Comparation](./comparation.md).
-
 ## Interoperability with official RClone
 
 Please pay attention that the plugin uses **base64** of encrypted file names, while official RClone by default uses **base32** file names. The intention is purely for potentially support longer file names.

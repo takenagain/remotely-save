@@ -90,7 +90,7 @@ const STATE_NAME: Record<SideSpec, KeyState["localState"]> = {
 interface RowOpts {
   /** For N4/B5 in bidirectional normal mode: make the local side the newer one. */
   localNewer?: boolean;
-  /** Remote plain size unknown (openssl). */
+  /** Remote plain size unknown: the RemoteFile has no plainSize. */
   plainUnknown?: boolean;
 }
 

@@ -48,7 +48,7 @@ const canonicalEncryption = (
   if ((password ?? "") === "") {
     return "none";
   }
-  if (method === "rclone-base64" || method === "openssl-base64") {
+  if (method === "rclone-base64") {
     return method;
   }
   throw new Error(
