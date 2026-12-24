@@ -61,10 +61,15 @@ import { createS3RemoteStore } from "./sync/adapters/s3RemoteFactory";
 import { webHasher } from "./sync/adapters/webHasher";
 import { MOBILE_TRANSFER_BYTE_BUDGET } from "./sync/constants";
 import { runSync } from "./sync/engine";
+import { approvalOf } from "./sync/plan";
 import type {
   AbortReason,
+  ApprovedMissing,
   GuardEvaluation,
+  MissingEvaluation,
+  PlanAction,
   SyncPhase,
+  SyncPlan,
   SyncResult,
 } from "./sync/types";
 
@@ -183,7 +188,11 @@ export default class RemotelySavePlugin extends Plugin {
 
   async syncRun(
     triggerSource: SyncTriggerSourceType = "manual",
-    opts: { allowGuardOverride?: boolean } = {}
+    opts: {
+      /** The changes and missing files that a dialog showed and the user approved. */
+      approvedChanges?: number;
+      approvedMissing?: ApprovedMissing;
+    } = {}
   ) {
     const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
     const pluginName = this.manifest.name;
@@ -247,7 +256,9 @@ export default class RemotelySavePlugin extends Plugin {
         },
         {
           dryRun: triggerSource === "dry",
-          allowGuardOverride: opts.allowGuardOverride === true,
+          allowGuardOverride: opts.approvedChanges !== undefined,
+          approvedChanges: opts.approvedChanges,
+          approvedMissing: opts.approvedMissing,
           includePlanInResult: true,
           transferByteBudget: Platform.isMobileApp
             ? MOBILE_TRANSFER_BYTE_BUDGET
@@ -443,6 +454,14 @@ export default class RemotelySavePlugin extends Plugin {
           result.guard !== undefined
         ) {
           new GuardOverrideModal(this.app, this, result.guard).open();
+        } else if (
+          (result.abortReason === "local_mostly_missing_with_history" ||
+            result.abortReason === "remote_mostly_missing_with_history") &&
+          s === "manual" &&
+          result.missing !== undefined &&
+          plan !== undefined
+        ) {
+          new MissingFilesModal(this.app, this, result.missing, plan).open();
         } else {
           notice(
             t("syncrun_aborted", {
@@ -1205,6 +1224,83 @@ export default class RemotelySavePlugin extends Plugin {
   }
 }
 
+/**
+ * AMENDMENTS-1 A18: most of the synced files are gone from one side. That is what a wrong or half
+ * loaded vault looks like, and also a large move. The user sees the numbers and decides.
+ */
+class MissingFilesModal extends Modal {
+  constructor(
+    app: App,
+    readonly plugin: RemotelySavePlugin,
+    readonly missing: MissingEvaluation,
+    readonly plan: SyncPlan
+  ) {
+    super(app);
+  }
+
+  onOpen() {
+    const { contentEl, missing } = this;
+    const t = (x: TransItemType, vars?: any) => this.plugin.i18n.t(x, vars);
+    const count = (...actions: PlanAction[]) =>
+      `${this.plan.items.filter((x) => actions.includes(x.action)).length}`;
+    contentEl.createEl("h2", { text: t("modal_missing_title") });
+    for (const [side, key] of [
+      ["local", "modal_missing_local"],
+      ["remote", "modal_missing_remote"],
+    ] as const) {
+      if (missing[side].mostly) {
+        contentEl.createEl("p", {
+          text: t(key, {
+            missing: `${missing[side].missing}`,
+            base: `${missing.base}`,
+            added: `${missing[side].added}`,
+          }),
+        });
+      }
+    }
+    contentEl.createEl("p", { text: t("modal_missing_check") });
+    contentEl.createEl("p", { text: t("modal_missing_effect") });
+    const list = contentEl.createEl("ul");
+    const effects = [
+      ["modal_missing_upload", count("upload_create", "upload_overwrite")],
+      [
+        "modal_missing_download",
+        count("download_create", "download_overwrite"),
+      ],
+      ["modal_missing_delete_remote", count("delete_remote")],
+      ["modal_missing_delete_local", count("delete_local")],
+    ] as const;
+    for (const [key, n] of effects) {
+      if (n !== "0") {
+        list.createEl("li", { text: t(key, { n }) });
+      }
+    }
+    if (effects.every(([, n]) => n === "0")) {
+      list.createEl("li", { text: t("modal_missing_nothing") });
+    }
+    new Setting(contentEl)
+      .addButton((button) => {
+        button.setButtonText(t("modal_guard_run"));
+        button.setWarning();
+        button.onClick(() => {
+          this.close();
+          this.plugin.syncRun("manual", {
+            approvedChanges: this.plan.guard.m,
+            approvedMissing: approvalOf(missing),
+          });
+        });
+      })
+      .addButton((button) => {
+        button.setButtonText(t("goback"));
+        button.onClick(() => this.close());
+      });
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 /** REQUIREMENTS.md S4.4: a manual run that trips the guard may be run once more with an override. */
 class GuardOverrideModal extends Modal {
   constructor(
@@ -1233,7 +1329,7 @@ class GuardOverrideModal extends Modal {
         button.setWarning();
         button.onClick(() => {
           this.close();
-          this.plugin.syncRun("manual", { allowGuardOverride: true });
+          this.plugin.syncRun("manual", { approvedChanges: this.guard.m });
         });
       })
       .addButton((button) => {

@@ -57,7 +57,7 @@ the records first and the meta last, so a crash mid-reset leaves no usable stale
 The history store is keyed by a random vault id stored in a local file inside this plugin's
 folder (`<configDir>/plugins/<pluginId>/device-id`), created on first use. Never derive it from a
 filesystem path. Losing the file just means first-sync behaviour, which is safe.
-Sanity abort S3.3 is extended and stays NOT bypassable: abort when, on either side, fewer than 50%
+Sanity abort S3.3 is extended (it could not be bypassed until A18): abort when, on either side, fewer than 50%
 of the keys in the base survive the skip rules and are present (`remote_mostly_missing_with_history`
 or `local_mostly_missing_with_history`). Only applies when the base has at least 20 records.
 
@@ -162,6 +162,24 @@ bytes of memory for each byte of a file.
 Measured on that host with 4,250 files, web process only: 0.7.1 peaked at 541 MB and grew with every
 file; now the peak is about 400 MB while the vault is listed, and downloading stays below 280 MB.
 One PDF of 100 MB: a peak of 1,944 MB before and 600 MB now.
+
+## A18. A large move can be approved
+The mostly-missing abort of A5 could not be bypassed. A move of most files to other folders looks the
+same as a half loaded vault, and the only way out was the reset, which brings the old files back and
+lets old remote versions win over local edits. So:
+
+- The plan and the result carry `missing`: the number of base records (A16 applies), and per side how
+  many of them are gone and how many new files there are.
+- A manual run may pass `approvedMissing`, the numbers the user was shown. A side then stops only when
+  more files are missing than approved. Only a side that the dialog showed is approved. Automatic
+  runs ignore the approval, and it is never stored.
+- The dialog shows what the plan would delete and overwrite, so its button passes the guard override
+  (S4.4) as well. With `approvedChanges`, the number of guarded changes that was shown, the override
+  covers only these: what comes on top is judged by the guard as in any other run. The dialog of the
+  guard passes this number too.
+- A file that an ignore rule skips now counts as missing on both sides, as before (A5). The dialog
+  names this cause.
+- The empty-side abort (S3.3) stays without bypass.
 
 ## Not adopted
 - [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not

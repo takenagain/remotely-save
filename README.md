@@ -107,9 +107,11 @@ which ones.
   losing local version goes to the trash, and a losing bucket version is copied to the local
   trash before it is overwritten.
 - **Safety stops**: a mass-change guard (default 10%) stops a sync that would overwrite or delete
-  too many files; a manual sync then offers to run once anyway. A sync also stops, without
-  override, when one side looks empty or mostly missing although it synced before, and when an
-  entry in **Ignore paths (regex)** is not a valid regular expression.
+  too many files; a manual sync then offers to run once anyway. A sync also stops when most of the
+  files it synced before are gone from one side. That can be a wrong vault or bucket, or a large
+  move; a manual sync shows the numbers and lets you approve it once. Without override, a sync stops
+  when one side looks empty although it synced before, and when an entry in **Ignore paths (regex)**
+  is not a valid regular expression.
 - **Deletions** on this device go to the system trash or Obsidian's `.trash` folder, as set.
 - **Encryption**: the RClone Crypt format. An unencrypted marker object next to the prefix (for
   prefix `vault/` the object `vault.remotely-save.json`) records that the remote is encrypted and

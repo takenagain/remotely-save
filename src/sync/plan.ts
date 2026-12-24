@@ -14,12 +14,15 @@ import {
 } from "./constants";
 import type {
   AbortReason,
+  ApprovedMissing,
   ConflictAction,
   ConflictInfo,
   DecisionRow,
   ExecGroup,
   GuardEvaluation,
   KeyState,
+  MissingEvaluation,
+  MissingSide,
   PlanAction,
   PlanFn,
   PlanItem,
@@ -84,28 +87,34 @@ export const resolveConflict = (
   return byTime() ?? bySize() ?? info("remote", "tie_remote");
 };
 
-/** DESIGN.md section 8, step 4. */
+/**
+ * DESIGN.md section 8, step 4. A18: an override covers the `approved` changes that the user was shown
+ * (all of them without a number). Changes on top of those are judged as in any other run.
+ */
 export const evaluateGuard = (
   p: number,
   m: number,
   d: number,
-  allowOverride: boolean
+  allowOverride: boolean,
+  approved = m
 ): GuardEvaluation => {
-  let tripped: boolean;
-  if (p >= 100) {
-    tripped = false;
-  } else if (p <= 0) {
-    tripped = m >= 1;
-  } else {
-    tripped = m >= GUARD_MIN_COUNT && 100 * m >= p * d;
-  }
+  const trips = (count: number) => {
+    if (p >= 100) {
+      return false;
+    }
+    if (p <= 0) {
+      return !(count < 1);
+    }
+    return !(count < GUARD_MIN_COUNT || 100 * count < p * d);
+  };
+  const tripped = trips(m);
   return {
     p,
     m,
     d,
     percent: d === 0 ? 0 : (100 * m) / d,
     tripped,
-    overridden: tripped && allowOverride,
+    overridden: tripped && allowOverride && !trips(m - approved),
   };
 };
 
@@ -259,6 +268,12 @@ const decide = (
   }
 };
 
+/** A18: what an approval of the shown numbers covers. A side that did not stop was not shown. */
+export const approvalOf = (missing: MissingEvaluation): ApprovedMissing => ({
+  remote: missing.remote.mostly ? missing.remote.missing : undefined,
+  local: missing.local.mostly ? missing.local.missing : undefined,
+});
+
 export const plan: PlanFn = (input) => {
   const keys = [...input.keys].sort((a, b) =>
     a.key < b.key ? -1 : a.key > b.key ? 1 : 0
@@ -344,7 +359,8 @@ export const plan: PlanFn = (input) => {
     input.protectModifyPercentage,
     m,
     d,
-    input.allowGuardOverride
+    input.allowGuardOverride,
+    input.approvedChanges
   );
   const localFiles = keys.filter((s) => s.local !== undefined).length;
   const remoteFiles = keys.filter((s) => s.remote !== undefined).length;
@@ -360,16 +376,33 @@ export const plan: PlanFn = (input) => {
     (s) => s.reason === "case_conflict" && s.sources.includes("base")
   ).length;
   const nMostly = n - collided;
-  const mostly = nMostly >= MOSTLY_MISSING_MIN_BASE;
+  const missingOn = (
+    side: "remote" | "local",
+    present: number
+  ): MissingSide => ({
+    missing: Math.max(0, nMostly - present),
+    added: keys.filter((s) => s.base === undefined && s[side] !== undefined)
+      .length,
+    mostly: nMostly >= MOSTLY_MISSING_MIN_BASE && 2 * present < nMostly,
+  });
+  const missing: MissingEvaluation = {
+    base: nMostly,
+    remote: missingOn("remote", baseRemote),
+    local: missingOn("local", baseLocal),
+  };
+  // A18: an approval covers what the user was shown. More missing files than that ask again.
+  const stops = (side: "remote" | "local") =>
+    missing[side].mostly &&
+    !(missing[side].missing <= (input.approvedMissing?.[side] ?? -1));
 
   let abort: AbortReason | undefined;
   if (n > 0 && remoteFiles === 0) {
     abort = "remote_empty_with_history";
   } else if (n > 0 && localFiles === 0) {
     abort = "local_empty_with_history";
-  } else if (mostly && 2 * baseRemote < nMostly) {
+  } else if (stops("remote")) {
     abort = "remote_mostly_missing_with_history";
-  } else if (mostly && 2 * baseLocal < nMostly) {
+  } else if (stops("local")) {
     abort = "local_mostly_missing_with_history";
   } else if (localInconsistent) {
     abort = "local_listing_inconsistent";
@@ -391,6 +424,7 @@ export const plan: PlanFn = (input) => {
       a.key < b.key ? -1 : a.key > b.key ? 1 : 0
     ),
     guard,
+    missing,
     stats: {
       localFiles,
       remoteFiles,

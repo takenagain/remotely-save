@@ -158,6 +158,13 @@ export interface SyncRunOptions {
   dryRun: boolean;
   /** One-shot guard override. Honoured only for trigger "manual" (S4.4). */
   allowGuardOverride?: boolean;
+  /** The number of changes (`guard.m`) the user was shown. The override covers only these (A18). */
+  approvedChanges?: number;
+  /**
+   * One-shot approval of a side that lost most of the synced files (A18): the numbers the user was
+   * shown. Honoured only for trigger "manual", and only while no more files are missing than that.
+   */
+  approvedMissing?: ApprovedMissing;
   /** Return the full plan in the result of a real run too. Always included for dry runs. */
   includePlanInResult?: boolean;
   /** Bytes of file content held at once by the transfers. Default TRANSFER_BYTE_BUDGET. */
@@ -512,10 +519,7 @@ export interface SkippedEntry {
 export interface SkipRuleInput {
   settings: Pick<
     EngineSettings,
-    | "syncConfigDir"
-    | "ignorePaths"
-    | "skipSizeLargerThan"
-    | "syncHiddenFolders"
+    "syncConfigDir" | "ignorePaths" | "skipSizeLargerThan" | "syncHiddenFolders"
   >;
   configDir: string;
   pluginId: string;
@@ -674,6 +678,29 @@ export interface GuardEvaluation {
   overridden: boolean;
 }
 
+/** One side of the A5 check. */
+export interface MissingSide {
+  /** Synced before, and no longer on this side. */
+  missing: number;
+  /** On this side, and never synced before. A moved file is one missing and one added file. */
+  added: number;
+  /** Fewer than half of the files synced before are present: the run stops (A5). */
+  mostly: boolean;
+}
+
+export interface MissingEvaluation {
+  /** Files synced before, without the ones skipped for a name collision (A16). */
+  base: number;
+  remote: MissingSide;
+  local: MissingSide;
+}
+
+/** A18: how many missing files the user approved, per side. A side without a number is not approved. */
+export interface ApprovedMissing {
+  remote?: number;
+  local?: number;
+}
+
 export type AbortReason =
   | "config_invalid"
   | "listing_failed"
@@ -701,6 +728,10 @@ export interface PlannerInput {
   conflictAction: ConflictAction;
   protectModifyPercentage: number;
   allowGuardOverride: boolean;
+  /** A18. */
+  approvedChanges?: number;
+  /** A18. */
+  approvedMissing?: ApprovedMissing;
   keys: KeyState[];
   /** Probe results by key. */
   probes: Record<string, ProbeResult>;
@@ -719,6 +750,7 @@ export interface SyncPlan {
   /** Every listed key that is not planned, with its reason (K8). */
   skipped: SkippedEntry[];
   guard: GuardEvaluation;
+  missing: MissingEvaluation;
   abort?: AbortReason;
   stats: {
     localFiles: number;
@@ -833,6 +865,7 @@ export interface SyncResult {
   runtimeSkips: RuntimeSkip[];
   conflicts: ConflictInfo[];
   guard?: GuardEvaluation;
+  missing?: MissingEvaluation;
   warnings: SyncWarning[];
   /** Always for dry runs; for real runs only if includePlanInResult. */
   plan?: SyncPlan;

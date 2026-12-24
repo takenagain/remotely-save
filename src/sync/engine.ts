@@ -238,9 +238,14 @@ const runLocked = async (
   } catch (e) {
     return abort("config_invalid", errorMessage(e));
   }
-  const allowGuardOverride =
-    options.allowGuardOverride === true && ctx.trigger === "manual";
-  if (options.allowGuardOverride === true && !allowGuardOverride) {
+  const manual = ctx.trigger === "manual";
+  const allowGuardOverride = options.allowGuardOverride === true && manual;
+  const approvedMissing = manual ? options.approvedMissing : undefined;
+  if (
+    !manual &&
+    (options.allowGuardOverride === true ||
+      options.approvedMissing !== undefined)
+  ) {
     warn({
       code: "guard_override_ignored",
       message: `the guard override applies to manual runs only, not to trigger "${ctx.trigger}"`,
@@ -445,12 +450,15 @@ const runLocked = async (
     conflictAction,
     protectModifyPercentage: settings.protectModifyPercentage,
     allowGuardOverride,
+    approvedChanges: options.approvedChanges,
+    approvedMissing,
     keys,
     probes,
     skipped: filtered.skipped,
     baseRecordCount: base.length,
   });
   result.guard = thePlan.guard;
+  result.missing = thePlan.missing;
   if (options.dryRun || options.includePlanInResult) {
     result.plan = thePlan;
   }

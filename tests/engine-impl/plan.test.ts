@@ -388,6 +388,18 @@ describe("Engine impl: guard arithmetic", () => {
     assert.equal(evaluateGuard(10, 362, 3625, false).tripped, false);
     assert.equal(evaluateGuard(10, 363, 3625, false).tripped, true);
   });
+  it("an override covers the changes the user saw; what comes on top is judged as usual", () => {
+    const overridden = (m: number, approved?: number, p = 10) =>
+      evaluateGuard(p, m, 40, true, approved).overridden;
+    assert.equal(overridden(30), true, "no number: everything");
+    assert.equal(overridden(30, 30), true);
+    assert.equal(overridden(20, 30), true, "fewer than shown");
+    assert.equal(overridden(39, 30), true, "9 more: below the floor");
+    assert.equal(overridden(40, 30), false, "10 more: 25% of the files");
+    assert.equal(overridden(31, 30, 0), false, "p = 0: one more");
+    assert.equal(overridden(30, Number.NaN), false);
+    assert.equal(evaluateGuard(10, 30, 40, false, 30).overridden, false);
+  });
   it("percent and override", () => {
     const g = evaluateGuard(10, 20, 40, true);
     assert.equal(g.percent, 50);

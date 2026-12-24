@@ -12,7 +12,7 @@
  */
 import { strict as assert } from "assert";
 import { classify } from "../../src/sync/classify";
-import { plan } from "../../src/sync/plan";
+import { approvalOf, plan } from "../../src/sync/plan";
 import { selectProbes } from "../../src/sync/probe";
 import type {
   BaseRecord,
@@ -163,6 +163,7 @@ interface InputOpts {
   conflictAction?: ConflictAction;
   protectModifyPercentage?: number;
   allowGuardOverride?: boolean;
+  approvedMissing?: { remote?: number; local?: number };
   skipped?: SkippedEntry[];
   baseRecordCount?: number;
 }
@@ -176,6 +177,7 @@ function plannerInput(keys: KeyState[], probes: Record<string, ProbeResult>, o: 
     conflictAction: o.conflictAction ?? "keep_newer",
     protectModifyPercentage: o.protectModifyPercentage ?? 10,
     allowGuardOverride: o.allowGuardOverride ?? false,
+    approvedMissing: o.approvedMissing,
     skipped: o.skipped ?? [],
     baseRecordCount: o.baseRecordCount ?? keys.filter((k) => k.base).length,
     keys,
@@ -906,6 +908,68 @@ describe("sync/planner: sanity aborts (T-PL-07, S3.3, A5)", () => {
       });
     }
   }
+
+  for (const side of ["remote", "local"] as const) {
+    const other = side === "remote" ? "local" : "remote";
+    const approve = (n: number) => ({ remote: 0, local: 0, [side]: n });
+
+    it(`A18 the evaluation says how much is missing and new on the ${side} side`, () => {
+      const { keys, probes } = mostlyMissing(side, 30, 10, "bidirectional");
+      for (let i = 0; i < 7; i++) keys.push(rowState(side === "remote" ? "N2" : "N1", `new/${i}.md`, "bidirectional").ks);
+      const p = plan(plannerInput(keys, probes, { protectModifyPercentage: 100 }));
+      assert.equal(p.missing.base, 30);
+      assert.deepEqual(p.missing[side], { missing: 20, added: 7, mostly: true });
+      assert.deepEqual(p.missing[other], { missing: 0, added: 0, mostly: false });
+    });
+
+    it(`A18 an approval of the shown number lets the ${side} side pass, a smaller one does not`, () => {
+      const { keys, probes } = mostlyMissing(side, 30, 10, "bidirectional");
+      const run = (n: number) => plan(plannerInput(keys, probes, { protectModifyPercentage: 100, approvedMissing: approve(n) }));
+      assert.equal(run(20).abort, undefined);
+      assert.equal(run(25).abort, undefined, "fewer missing than approved");
+      assert.equal(run(19).abort, `${side}_mostly_missing_with_history`, "more missing than approved");
+      const deletion = side === "remote" ? "delete_local" : "delete_remote";
+      assert.equal(run(20).items.filter((x) => x.action === deletion).length, 20);
+    });
+
+    it(`A18 an approval for the ${other} side does not cover the ${side} side`, () => {
+      const { keys, probes } = mostlyMissing(side, 30, 10, "bidirectional");
+      const p = plan(plannerInput(keys, probes, { protectModifyPercentage: 100, approvedMissing: { remote: 0, local: 0, [other]: 30 } }));
+      assert.equal(p.abort, `${side}_mostly_missing_with_history`);
+    });
+
+    it(`A18 the approval does not switch off the mass-change guard (${side})`, () => {
+      const { keys, probes } = mostlyMissing(side, 30, 10, "bidirectional");
+      const p = plan(plannerInput(keys, probes, { protectModifyPercentage: 10, approvedMissing: approve(20) }));
+      assert.equal(p.abort, "guard_tripped");
+    });
+  }
+
+  it("A18 the approval covers only a side that the dialog showed", () => {
+    const side = (missing: number, mostly: boolean) => ({ missing, added: 0, mostly });
+    const at = (remote: boolean, local: boolean) => approvalOf({ base: 40, remote: side(25, remote), local: side(20, local) });
+    assert.deepEqual(at(true, false), { remote: 25, local: undefined });
+    assert.deepEqual(at(false, true), { remote: undefined, local: 20 });
+    assert.deepEqual(at(true, true), { remote: 25, local: 20 });
+    // The local side had half of its files at the time of the dialog, and one less in the next run.
+    const { keys, probes } = mostlyMissing("local", 39, 19, "bidirectional");
+    const p = plan(plannerInput(keys, probes, { protectModifyPercentage: 100, approvedMissing: at(true, false) }));
+    assert.equal(p.abort, "local_mostly_missing_with_history");
+  });
+
+  it("A18 a number that is not a number approves nothing", () => {
+    const { keys, probes } = mostlyMissing("remote", 30, 10, "bidirectional");
+    const p = plan(plannerInput(keys, probes, { protectModifyPercentage: 100, approvedMissing: { remote: Number.NaN } }));
+    assert.equal(p.abort, "remote_mostly_missing_with_history");
+  });
+
+  it("A18 an empty side stays a hard stop, whatever was approved", () => {
+    for (const side of ["remote", "local"] as const) {
+      const { keys, probes } = mostlyMissing(side, 30, 0, "bidirectional");
+      const p = plan(plannerInput(keys, probes, { protectModifyPercentage: 100, allowGuardOverride: true, approvedMissing: { remote: 30, local: 30 } }));
+      assert.equal(p.abort, `${side}_empty_with_history`);
+    }
+  });
 
   it("A5 counts only base keys: new keys on the side do not make up for missing base keys", () => {
     const { keys, probes } = mostlyMissing("remote", 30, 14, "bidirectional");

@@ -1,6 +1,7 @@
 /// <reference lib="es2021.weakref" />
 import { strict as assert } from "assert";
 import { runSync } from "../../src/sync/engine";
+import { approvalOf } from "../../src/sync/plan";
 import type {
   SyncPhase,
   SyncProgress,
@@ -246,6 +247,117 @@ describe("Engine impl: runSync end to end", () => {
     });
     assert.equal(lost.abortReason, "local_mostly_missing_with_history");
     assert.equal(remote.objects.size, 28);
+  });
+
+  it("A18: the approval of a move does not cover what happened after the dialog opened", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    for (let i = 0; i < 100; i++) {
+      A.local.put(`n${i}.md`, `c${i}`);
+    }
+    await sync(A);
+    for (let i = 0; i < 60; i++) {
+      A.local.files.delete(`n${i}.md`);
+      A.local.put(`attachments/n${i}.md`, `c${i}`);
+    }
+    const run = (opts: Partial<SyncRunOptions>) =>
+      runSync(
+        A.ports,
+        defaultSettings({ protectModifyPercentage: 10 }),
+        ctx({ trigger: "manual" }),
+        {
+          dryRun: false,
+          ...opts,
+        }
+      );
+    const shown = await run({});
+    assert.equal(shown.abortReason, "local_mostly_missing_with_history");
+    const click = {
+      allowGuardOverride: true,
+      approvedMissing: approvalOf(shown.missing!),
+      approvedChanges: shown.guard!.m,
+    };
+
+    // While the dialog is open, 30 other files disappear from the bucket.
+    for (let i = 60; i < 90; i++) {
+      remote.objects.delete(`n${i}.md`);
+    }
+    const stopped = await run(click);
+    assert.equal(stopped.abortReason, "guard_tripped");
+    assert.equal(stopped.guard!.m, 90);
+    assert.equal(A.local.files.size, 100);
+    assert.equal(remote.objects.size, 70);
+
+    const seen = { ...click, approvedChanges: stopped.guard!.m };
+    assert.equal((await run(seen)).status, "ok");
+    assert.equal(A.local.files.size, 70);
+    assert.equal(remote.objects.size, 70);
+  });
+
+  it("A18: files moved to another folder sync after the approval, and a second device follows", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    const B = makeDevice(clock, remote);
+    for (let i = 0; i < 40; i++) {
+      A.local.put(`n${i}.md`, `c${i}`);
+    }
+    await sync(A);
+    await sync(B);
+    for (let i = 0; i < 30; i++) {
+      A.local.files.delete(`n${i}.md`);
+      A.local.put(`attachments/n${i}.md`, `c${i}`);
+    }
+    const run = (
+      d: typeof A,
+      trigger: "manual" | "auto",
+      approvedMissing?: { remote: number; local: number }
+    ) =>
+      runSync(d.ports, defaultSettings(), ctx({ trigger }), {
+        dryRun: false,
+        allowGuardOverride: true,
+        approvedMissing,
+      });
+
+    const stopped = await run(A, "manual");
+    assert.equal(stopped.abortReason, "local_mostly_missing_with_history");
+    assert.deepEqual(stopped.missing!.local, {
+      missing: 30,
+      added: 30,
+      mostly: true,
+    });
+    assert.equal(remote.objects.has("attachments/n0.md"), false);
+
+    const auto = await run(A, "auto", { remote: 0, local: 30 });
+    assert.equal(auto.abortReason, "local_mostly_missing_with_history");
+    assert.ok(auto.warnings.some((w) => w.code === "guard_override_ignored"));
+
+    assert.equal(
+      (await run(A, "manual", { remote: 0, local: 30 })).status,
+      "ok"
+    );
+    assert.equal(remote.objects.size, 40);
+    assert.equal(remote.objects.has("n0.md"), false);
+
+    const there = await run(B, "manual");
+    assert.equal(there.abortReason, "remote_mostly_missing_with_history");
+    assert.deepEqual(there.missing!.remote, {
+      missing: 30,
+      added: 30,
+      mostly: true,
+    });
+    assert.equal(
+      (await run(B, "manual", { remote: 30, local: 0 })).status,
+      "ok"
+    );
+    assert.deepEqual(
+      [...B.local.files.keys()].sort(),
+      [...A.local.files.keys()].sort()
+    );
+    const again = await sync(B);
+    assert.equal(again.status, "ok");
+    assert.equal(again.countsByAction.noop, 40);
   });
 
   it("a failed upload blocks deletions; the next run converges", async () => {
