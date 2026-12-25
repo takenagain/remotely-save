@@ -38,6 +38,13 @@ export const BYTE_COMPARE_MAX = ENGINE_CONSTANTS.BYTE_COMPARE_MAX;
 export const WATCHDOG_STALL_MS = ENGINE_CONSTANTS.WATCHDOG_STALL_MS;
 export const REPEATED_SKIP_WARN_RUNS = ENGINE_CONSTANTS.REPEATED_SKIP_WARN_RUNS;
 
+/** A19: from this many files on, one more listing confirms that they are gone from the bucket. */
+export const BULK_ABSENCE_MIN = 200;
+/** A19: how many of those files are asked for one by one as well. */
+export const ABSENCE_SAMPLE = 16;
+/** A19: how long a stopped run may take to finish the files in progress. */
+export const CANCEL_GRACE_MS = 10_000;
+
 /** A11: how long a request may take: a minute, and one second for every 64 KiB of its body. */
 export const requestTimeoutMs = (bodyBytes: number) =>
   60_000 + Math.ceil(bodyBytes / (64 * 1024)) * 1000;

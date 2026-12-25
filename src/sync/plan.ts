@@ -26,6 +26,7 @@ import type {
   PlanAction,
   PlanFn,
   PlanItem,
+  PlannerInput,
   PlanSkipReason,
   ProbeResult,
   SyncMode,
@@ -274,6 +275,63 @@ export const approvalOf = (missing: MissingEvaluation): ApprovedMissing => ({
   local: missing.local.mostly ? missing.local.missing : undefined,
 });
 
+/**
+ * A5: is most of what was synced gone from one side? This needs no probe, so the engine asks
+ * before it checks files one by one (A19).
+ */
+export const judgeMissing = (
+  input: Pick<
+    PlannerInput,
+    "keys" | "skipped" | "baseRecordCount" | "approvedMissing"
+  >
+): { missing: MissingEvaluation; abort?: AbortReason } => {
+  const { keys } = input;
+  const localFiles = keys.filter((s) => s.local !== undefined).length;
+  const remoteFiles = keys.filter((s) => s.remote !== undefined).length;
+  // A5: base keys that survive the skip rules and are present on each side
+  const withBase = keys.filter((s) => s.base !== undefined);
+  const baseRemote = withBase.filter((s) => s.remote !== undefined).length;
+  const baseLocal = withBase.filter((s) => s.local !== undefined).length;
+  const n = input.baseRecordCount;
+  // A16: base keys skipped for a case or Unicode-normalisation collision leave the A5 ratio on
+  // both sides (they are already absent from the numerator), so many accented names on a
+  // normalising filesystem cannot trip it.
+  const collided = input.skipped.filter(
+    (s) => s.reason === "case_conflict" && s.sources.includes("base")
+  ).length;
+  const nMostly = n - collided;
+  const missingOn = (
+    side: "remote" | "local",
+    present: number
+  ): MissingSide => ({
+    missing: Math.max(0, nMostly - present),
+    added: keys.filter((s) => s.base === undefined && s[side] !== undefined)
+      .length,
+    mostly: nMostly >= MOSTLY_MISSING_MIN_BASE && 2 * present < nMostly,
+  });
+  const missing: MissingEvaluation = {
+    base: nMostly,
+    remote: missingOn("remote", baseRemote),
+    local: missingOn("local", baseLocal),
+  };
+  // A18: an approval covers what the user was shown. More missing files than that ask again.
+  const stops = (side: "remote" | "local") =>
+    missing[side].mostly &&
+    !(missing[side].missing <= (input.approvedMissing?.[side] ?? -1));
+
+  let abort: AbortReason | undefined;
+  if (n > 0 && remoteFiles === 0) {
+    abort = "remote_empty_with_history";
+  } else if (n > 0 && localFiles === 0) {
+    abort = "local_empty_with_history";
+  } else if (stops("remote")) {
+    abort = "remote_mostly_missing_with_history";
+  } else if (stops("local")) {
+    abort = "local_mostly_missing_with_history";
+  }
+  return { missing, abort };
+};
+
 export const plan: PlanFn = (input) => {
   const keys = [...input.keys].sort((a, b) =>
     a.key < b.key ? -1 : a.key > b.key ? 1 : 0
@@ -364,46 +422,10 @@ export const plan: PlanFn = (input) => {
   );
   const localFiles = keys.filter((s) => s.local !== undefined).length;
   const remoteFiles = keys.filter((s) => s.remote !== undefined).length;
-  // A5: base keys that survive the skip rules and are present on each side
-  const withBase = keys.filter((s) => s.base !== undefined);
-  const baseRemote = withBase.filter((s) => s.remote !== undefined).length;
-  const baseLocal = withBase.filter((s) => s.local !== undefined).length;
-  const n = input.baseRecordCount;
-  // A16: base keys skipped for a case or Unicode-normalisation collision leave the A5 ratio on
-  // both sides (they are already absent from the numerator), so many accented names on a
-  // normalising filesystem cannot trip it.
-  const collided = input.skipped.filter(
-    (s) => s.reason === "case_conflict" && s.sources.includes("base")
-  ).length;
-  const nMostly = n - collided;
-  const missingOn = (
-    side: "remote" | "local",
-    present: number
-  ): MissingSide => ({
-    missing: Math.max(0, nMostly - present),
-    added: keys.filter((s) => s.base === undefined && s[side] !== undefined)
-      .length,
-    mostly: nMostly >= MOSTLY_MISSING_MIN_BASE && 2 * present < nMostly,
-  });
-  const missing: MissingEvaluation = {
-    base: nMostly,
-    remote: missingOn("remote", baseRemote),
-    local: missingOn("local", baseLocal),
-  };
-  // A18: an approval covers what the user was shown. More missing files than that ask again.
-  const stops = (side: "remote" | "local") =>
-    missing[side].mostly &&
-    !(missing[side].missing <= (input.approvedMissing?.[side] ?? -1));
-
-  let abort: AbortReason | undefined;
-  if (n > 0 && remoteFiles === 0) {
-    abort = "remote_empty_with_history";
-  } else if (n > 0 && localFiles === 0) {
-    abort = "local_empty_with_history";
-  } else if (stops("remote")) {
-    abort = "remote_mostly_missing_with_history";
-  } else if (stops("local")) {
-    abort = "local_mostly_missing_with_history";
+  const judged = judgeMissing(input);
+  let { abort } = judged;
+  if (abort !== undefined) {
+    // the reasons below need the probes, which did not run
   } else if (localInconsistent) {
     abort = "local_listing_inconsistent";
   } else if (remoteInconsistent) {
@@ -424,7 +446,7 @@ export const plan: PlanFn = (input) => {
       a.key < b.key ? -1 : a.key > b.key ? 1 : 0
     ),
     guard,
-    missing,
+    missing: judged.missing,
     stats: {
       localFiles,
       remoteFiles,

@@ -8,9 +8,9 @@ import { PART_BYTES } from "../../src/sync/constants";
 import { SyncError } from "../../src/sync/errors";
 import type {
   BaseChange,
-  EncryptionMarker,
   BaseRecord,
   Clock,
+  EncryptionMarker,
   EnginePorts,
   EngineSettings,
   FileContent,
@@ -130,8 +130,9 @@ export class MemLocal implements LocalStore {
     return res;
   }
 
-  async list(): Promise<LocalListing> {
+  async list(onProgress?: (files: number) => void): Promise<LocalListing> {
     this.count("list", "");
+    onProgress?.(this.files.size);
     return {
       files: [...this.files.keys()]
         .filter((k) => !this.hidden.has(k))
@@ -356,11 +357,15 @@ export class MemRemote implements RemoteStore {
     return this;
   }
 
-  async list(): Promise<RemoteListing> {
+  async list(
+    _signal?: AbortSignal,
+    onProgress?: (files: number) => void
+  ): Promise<RemoteListing> {
     this.count("list", "");
     if (this.failList) {
       throw new SyncError("listing", "injected listing failure");
     }
+    onProgress?.(this.objects.size);
     return {
       files: [...this.objects.keys()].map((k) => {
         const m = this.meta(k);
@@ -372,6 +377,15 @@ export class MemRemote implements RemoteStore {
       skippedRaw: [],
       duplicates: [],
     };
+  }
+
+  async findExisting(
+    keys: string[],
+    opts: { signal?: AbortSignal; onProgress?: (files: number) => void } = {}
+  ): Promise<Set<string>> {
+    this.count("findExisting", "");
+    opts.onProgress?.(this.objects.size);
+    return new Set(keys.filter((k) => this.objects.has(k)));
   }
 
   async head(key: string): Promise<RemoteObjectMeta | null> {

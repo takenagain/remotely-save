@@ -120,10 +120,13 @@ which ones.
   `.git`, `node_modules` and system files such as `.DS_Store`. The config folder and all other files
   and folders with a name that starts with a dot are only synced if you turn them on.
 - **Automatic syncs**: every few minutes, once after start-up, and after saving a file. All three are
-  off by default: turn them on under **Advanced**, **Automatic sync**. They only run while Obsidian
-  is open, and they report problems in the status bar only.
+  off by default: turn them on under **Advanced**, **Automatic sync**. They only run while Obsidian is
+  open. They report problems in the status bar, and with a notice when a sync has to wait for
+  your decision.
 - **Dry run**: "start sync (dry run only)" plans without changing anything. Export the plan with the
-  "export sync plans" commands.
+  "export sync plans" commands. On a phone or tablet, the export opens the share sheet.
+- **Progress**: the status bar shows how far a sync is. Start a sync while one is running, or click
+  the status bar, to see the details and to stop it.
 
 ## Limitations
 

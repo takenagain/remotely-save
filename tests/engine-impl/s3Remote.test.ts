@@ -1,12 +1,12 @@
+import { Cipher, encryptedSize } from "@fyears/rclone-crypt";
 import { strict as assert } from "assert";
 import { randomBytes } from "crypto";
-import { Cipher, encryptedSize } from "@fyears/rclone-crypt";
-import {
-  S3RemoteStore,
-  type S3RemoteCipher,
-  parseClientMtime,
-} from "../../src/sync/adapters/s3Remote";
 import type { S3Config } from "../../src/baseTypes";
+import {
+  parseClientMtime,
+  type S3RemoteCipher,
+  S3RemoteStore,
+} from "../../src/sync/adapters/s3Remote";
 
 const cfg = (prefix = "vault/"): S3Config => ({
   s3Endpoint: "s3.example.invalid",
@@ -102,6 +102,105 @@ describe("Engine impl: S3 adapter", () => {
         ["b.md", "size:7;lm:1700000000000", 7, 7, 1_700_000_000_000],
       ]
     );
+  });
+
+  it("counts the files while it lists", async () => {
+    let i = 0;
+    const client = mockClient(() => ({
+      $metadata: { httpStatusCode: 200 },
+      Contents: [obj(`vault/E(a${i})`), obj(`vault/E(b${i})`)],
+      IsTruncated: ++i < 3,
+      NextContinuationToken: `t${i}`,
+    }));
+    const store = new S3RemoteStore(cfg(), "pw", "rclone-base64", {
+      client,
+      cipher: stubCipher(),
+    });
+    const seen: number[] = [];
+    await store.list(undefined, (n) => seen.push(n));
+    assert.deepEqual([...new Set(seen)], [2, 4, 6]);
+  });
+
+  describe("findExisting (A19)", () => {
+    const pages = (last: object = {}) => {
+      let i = 0;
+      return mockClient((name) => {
+        assert.equal(name, "ListObjectsV2Command");
+        return {
+          $metadata: { httpStatusCode: 200 },
+          ...[
+            {
+              Contents: [obj("vault/E(a.md)"), obj("vault/E(new.md)")],
+              IsTruncated: true,
+              NextContinuationToken: "t1",
+            },
+            { Contents: [obj("vault/E(b.md)")], IsTruncated: false, ...last },
+          ][i++],
+        };
+      });
+    };
+    const make = (client: ReturnType<typeof mockClient>) =>
+      new S3RemoteStore(cfg(), "pw", "rclone-base64", {
+        client,
+        cipher: stubCipher(),
+      });
+
+    it("tells which files are there, from one listing", async () => {
+      const client = pages();
+      const seen: number[] = [];
+      const found = await make(client).findExisting(
+        ["a.md", "b.md", "gone.md", "gone too.md"],
+        { onProgress: (n) => seen.push(n) }
+      );
+      assert.deepEqual([...found].sort(), ["a.md", "b.md"]);
+      assert.equal(client.sent.length, 2);
+      assert.equal(client.sent[1].input.ContinuationToken, "t1");
+      assert.deepEqual(seen, [2, 3]);
+    });
+
+    it("an incomplete listing is an error, not a missing file", async () => {
+      await assert.rejects(
+        make(pages({ IsTruncated: true })).findExisting(["b.md"]),
+        (e: any) => e.syncErrorKind === "listing"
+      );
+      await assert.rejects(
+        make(
+          mockClient(() => ({ $metadata: { httpStatusCode: 200 } }))
+        ).findExisting(["b.md"]),
+        (e: any) => e.syncErrorKind === "listing"
+      );
+    });
+
+    it("leaves what the first listing told about the files alone", async () => {
+      let etag = '"first"';
+      const client = mockClient((name) =>
+        name === "GetObjectCommand"
+          ? { Body: new Uint8Array([2]), ETag: '"first"' }
+          : {
+              $metadata: { httpStatusCode: 200 },
+              Contents: [obj("vault/E(a.md)", 33, etag)],
+              IsTruncated: false,
+            }
+      );
+      const store = make(client);
+      await store.list();
+      etag = '"second"';
+      await store.findExisting(["a.md"]);
+      await store.read("a.md", { expectToken: "first" });
+      assert.equal(
+        client.sent[client.sent.length - 1].input.IfMatch,
+        '"first"'
+      );
+    });
+
+    it("stops with the run", async () => {
+      const stop = new AbortController();
+      stop.abort();
+      await assert.rejects(
+        make(pages()).findExisting(["a.md"], { signal: stop.signal }),
+        (e: any) => e.syncErrorKind === "cancelled"
+      );
+    });
   });
 
   it("aborts on a truncated page without token, a foreign key or a missing size", async () => {

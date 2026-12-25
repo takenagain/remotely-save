@@ -6,14 +6,15 @@ import type {
   SyncPhase,
   SyncProgress,
   SyncRunOptions,
+  SyncStep,
 } from "../../src/sync/types";
 import { collectGarbage } from "../memory";
 import {
-  FakeClock,
-  MemRemote,
   ctx,
   dec,
   defaultSettings,
+  FakeClock,
+  MemRemote,
   makeDevice,
 } from "./fakes";
 
@@ -26,6 +27,22 @@ const sync = (
     dryRun: false,
     ...extra,
   });
+
+/** The watchdog looks every millisecond, and each look is 10 seconds later on the clock. */
+const withFastWatchdog = async (clock: FakeClock, run: () => Promise<void>) => {
+  const real = globalThis.setInterval;
+  // biome-ignore lint/suspicious/noExplicitAny: replaces the timer
+  (globalThis as any).setInterval = (fn: () => void) =>
+    real(() => {
+      clock.advance(10_000);
+      fn();
+    }, 1);
+  try {
+    await run();
+  } finally {
+    globalThis.setInterval = real;
+  }
+};
 
 describe("Engine impl: runSync end to end", () => {
   it("bidirectional: two devices converge, deletions propagate to the trash", async () => {
@@ -727,6 +744,22 @@ describe("Engine impl: runSync end to end", () => {
       assert.equal(B.local.files.size, 2);
     });
 
+    it("are not compared to the end after a stop", async () => {
+      const { clock, remote } = await twoDevices();
+      const C = makeDevice(clock, remote);
+      C.local.put("big.pdf", big("a"), clock.now() + 60_000);
+      const stop = new AbortController();
+      let parts = 0;
+      remote.onBeforePart = () => {
+        parts++;
+        stop.abort();
+      };
+      const r = await sync(C, "bidirectional", { signal: stop.signal });
+      assert.equal(r.abortReason, "cancelled");
+      assert.equal(parts, 1);
+      assert.equal(C.history.base().has("big.pdf"), false);
+    });
+
     it("go to the trash in parts when the local version wins", async () => {
       const { clock, remote, A, B } = await twoDevices();
       A.local.put("big.pdf", big("b"));
@@ -894,19 +927,16 @@ describe("Engine impl: runSync end to end", () => {
     A.local.put("big.pdf", "a".repeat(40 << 20));
     const write = remote.write.bind(remote);
     remote.write = async (key, bytes, opts) => {
-      clock.advance(600_000);
-      await new Promise((r) => setTimeout(r, 10));
+      const until = clock.now() + 600_000;
+      while (clock.now() < until) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
       return await write(key, bytes, opts);
     };
-    const realSetInterval = globalThis.setInterval;
-    (globalThis as any).setInterval = (fn: () => void) =>
-      realSetInterval(fn, 1);
-    try {
+    await withFastWatchdog(clock, async () => {
       const r = await sync(A);
       assert.equal(r.status, "ok", r.abortReason);
-    } finally {
-      globalThis.setInterval = realSetInterval;
-    }
+    });
   });
 
   it("A11: a run without progress for 5 minutes is stopped and the lock released", async () => {
@@ -915,23 +945,351 @@ describe("Engine impl: runSync end to end", () => {
     const A = makeDevice(clock, remote);
     A.local.put("a.md", "a");
     const realList = remote.list.bind(remote);
-    remote.list = () => {
-      clock.advance(300_001);
-      return new Promise(() => {}); // hangs forever
-    };
-    const realSetInterval = globalThis.setInterval;
-    // Run the watchdog check every millisecond instead of every 10 seconds.
-    (globalThis as any).setInterval = (fn: () => void) =>
-      realSetInterval(fn, 1);
-    try {
+    remote.list = () => new Promise(() => {}); // hangs forever
+    const t0 = clock.now();
+    await withFastWatchdog(clock, async () => {
       const r = await sync(A);
       assert.equal(r.status, "aborted");
       assert.equal(r.abortReason, "stalled");
-    } finally {
-      globalThis.setInterval = realSetInterval;
-    }
+      assert.match(r.abortDetail!, /listing/);
+      assert.ok(r.phaseMs!.listing! >= 300_000);
+    });
+    assert.ok(clock.now() - t0 < 330_000);
     remote.list = realList;
     const r2 = await sync(A);
     assert.equal(r2.status, "ok");
+  });
+
+  it("A11: listing counts as progress with every page and folder", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    const realList = remote.list.bind(remote);
+    remote.list = async (signal, onProgress) => {
+      for (let page = 1; page <= 4; page++) {
+        const until = clock.now() + 200_000;
+        while (clock.now() < until) {
+          await new Promise((r) => setTimeout(r, 1));
+        }
+        onProgress?.(page * 1000);
+      }
+      return await realList();
+    };
+    await withFastWatchdog(clock, async () => {
+      const r = await sync(A);
+      assert.equal(r.status, "ok", r.abortDetail);
+    });
+  });
+
+  it("A11: a clock that is set back does not hide that a run hangs", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    let back = 0;
+    remote.list = () => {
+      clock.advance(-3_600_000);
+      back = clock.now();
+      return new Promise(() => {});
+    };
+    await withFastWatchdog(clock, async () => {
+      const r = await sync(A);
+      assert.equal(r.abortReason, "stalled");
+    });
+    assert.ok(clock.now() - back < 330_000);
+  });
+
+  it("A19: time that the device slept is not time without progress", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    A.local.put("a.md", "a");
+    const realList = remote.list.bind(remote);
+    remote.list = async () => {
+      clock.advance(3_600_000); // the tablet was locked for an hour
+      await new Promise((r) => setTimeout(r, 20));
+      return await realList();
+    };
+    await withFastWatchdog(clock, async () => {
+      const r = await sync(A);
+      assert.equal(r.status, "ok", r.abortReason);
+    });
+  });
+});
+
+describe("Engine impl: a sync that the user can follow and stop (A19)", () => {
+  /** B synced 300 files; A then moved them all to another folder. */
+  const moved = async (n = 300) => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    const B = makeDevice(clock, remote);
+    A.local.put("stays.md", "s");
+    for (let i = 0; i < n; i++) {
+      A.local.put(`n${i}.md`, `c${i}`);
+    }
+    await sync(A);
+    await sync(B);
+    for (let i = 0; i < n; i++) {
+      A.local.files.delete(`n${i}.md`);
+      A.local.put(`attachments/n${i}.md`, `c${i}`);
+    }
+    const r = await sync(A, "bidirectional", {
+      approvedMissing: { local: n },
+    });
+    assert.equal(r.status, "ok");
+    remote.calls = {};
+    B.local.calls = {};
+    const approve = { approvedMissing: { remote: n } };
+    return { clock, remote, B, approve };
+  };
+
+  it("asks about a large move before it checks a single file", async () => {
+    const { remote, B } = await moved();
+    for (const trigger of ["auto", "manual"] as const) {
+      remote.calls = {};
+      const r = await runSync(B.ports, defaultSettings(), ctx({ trigger }), {
+        dryRun: false,
+        includePlanInResult: true,
+      });
+      assert.equal(r.abortReason, "remote_mostly_missing_with_history");
+      assert.equal(r.missing!.remote.missing, 300);
+      assert.deepEqual(remote.calls, { readMarker: 1, list: 1 });
+      // the dialog still shows what the sync would do
+      const count = (action: string) =>
+        r.plan!.items.filter((x) => x.action === action).length;
+      assert.deepEqual(
+        [count("download_create"), count("delete_local"), count("skip")],
+        [300, 300, 0]
+      );
+    }
+  });
+
+  it("does not look up missing local files either before it asks", async () => {
+    const { B } = await moved(0);
+    for (let i = 0; i < 100; i++) {
+      B.local.put(`k${i}.md`, "k");
+    }
+    await sync(B);
+    for (let i = 0; i < 100; i++) {
+      B.local.files.delete(`k${i}.md`);
+    }
+    B.local.calls = {};
+    const r = await sync(B);
+    assert.equal(r.abortReason, "local_mostly_missing_with_history");
+    assert.equal(B.local.calls.stat ?? 0, 0);
+  });
+
+  it("confirms many missing files with one more listing and a few single requests", async () => {
+    const { remote, B, approve } = await moved();
+    const r = await sync(B, "bidirectional", approve);
+    assert.equal(r.status, "ok");
+    assert.equal(remote.calls.findExisting, 1);
+    assert.ok(remote.calls.head! <= 16, `${remote.calls.head} requests`);
+    assert.ok(remote.calls.head! >= 10, `${remote.calls.head} requests`);
+    assert.equal(B.local.files.has("n0.md"), false);
+    assert.equal(B.local.text("attachments/n299.md"), "c299");
+  });
+
+  it("asks for each of a few missing files, and for each without that listing", async () => {
+    const few = await moved(50);
+    assert.equal(
+      (await sync(few.B, "bidirectional", few.approve)).status,
+      "ok"
+    );
+    assert.equal(few.remote.calls.findExisting, undefined);
+    assert.equal(few.remote.calls.head, 50);
+
+    const old = await moved();
+    (old.remote as { findExisting?: unknown }).findExisting = undefined;
+    assert.equal(
+      (await sync(old.B, "bidirectional", old.approve)).status,
+      "ok"
+    );
+    assert.equal(old.remote.calls.head, 300);
+  });
+
+  it("deletes nothing when the second listing still has one of the files", async () => {
+    const { remote, B, approve } = await moved();
+    const real = remote.findExisting.bind(remote);
+    remote.findExisting = async (keys, opts) => {
+      remote.put("n7.md", "c7");
+      return await real(keys, opts);
+    };
+    const r = await sync(B, "bidirectional", approve);
+    assert.equal(r.abortReason, "remote_listing_inconsistent");
+    assert.equal(B.local.mutations(), 0);
+  });
+
+  it("deletes nothing when both listings are wrong in the same way", async () => {
+    const { remote, B, approve } = await moved();
+    const realHead = remote.head.bind(remote);
+    remote.head = async (key) => {
+      const there = await realHead(key);
+      return there ?? { key, token: "x", storedSize: 2, lastModifiedMs: 1 };
+    };
+    const r = await sync(B, "bidirectional", approve);
+    assert.equal(r.abortReason, "remote_listing_inconsistent");
+    assert.equal(B.local.mutations(), 0);
+  });
+
+  it("stops before any change when the second listing fails", async () => {
+    const { remote, B, approve } = await moved();
+    remote.failOps.add("findExisting");
+    const r = await sync(B, "bidirectional", approve);
+    assert.equal(r.abortReason, "listing_failed");
+    assert.equal(r.failures.length, 0);
+    assert.equal(B.local.mutations(), 0);
+  });
+
+  it("tells how far each phase is", async () => {
+    const { B, approve } = await moved();
+    const steps: SyncStep[] = [];
+    await runSync(
+      B.ports,
+      defaultSettings(),
+      ctx(),
+      { dryRun: false, ...approve },
+      { onStep: (x) => steps.push(x) }
+    );
+    const last = (phase: SyncStep["phase"]) =>
+      steps.filter((x) => x.phase === phase).pop();
+    assert.deepEqual(last("listing"), {
+      phase: "listing",
+      local: 301,
+      remote: 301,
+    });
+    assert.deepEqual(last("probing"), {
+      phase: "probing",
+      done: 300,
+      total: 300,
+    });
+    // the second listing shows as well
+    assert.ok(
+      steps.some((x) => x.phase === "probing" && x.total === 301 && x.done > 0)
+    );
+  });
+
+  it("looks once whether a folder is empty, not once per deleted file", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const [A, B] = [makeDevice(clock, remote), makeDevice(clock, remote)];
+    for (let i = 0; i < 40; i++) {
+      A.local.put(`all/deep/${i}.md`, "x");
+      A.local.put(`some/${i}.md`, "x");
+      A.local.put(`stay/${i}.md`, "x");
+    }
+    await sync(A);
+    await sync(B);
+    for (let i = 0; i < 40; i++) {
+      A.local.files.delete(`all/deep/${i}.md`);
+      A.local.files.delete(`some/${i}.md`);
+    }
+    A.local.put("some/new.md", "x");
+    const approve = { allowGuardOverride: true };
+    await sync(A, "bidirectional", {
+      ...approve,
+      approvedMissing: { local: 80 },
+    });
+    B.local.calls = {};
+    const r = await sync(B, "bidirectional", {
+      ...approve,
+      approvedMissing: { remote: 80 },
+    });
+    assert.equal(r.countsByAction.delete_local, 80);
+    assert.equal(B.local.calls.removeFolderIfEmpty, 3); // all/deep/, all/, some/
+  });
+
+  it("tells how long each phase took", async () => {
+    const { clock, remote, B, approve } = await moved();
+    const real = remote.list.bind(remote);
+    remote.list = async () => {
+      clock.advance(7000);
+      return await real();
+    };
+    const r = await sync(B, "bidirectional", approve);
+    assert.equal(r.phaseMs!.listing, 7000);
+    assert.equal(r.phaseMs!.executing, 0);
+  });
+
+  it("a stop ends the run after the files in progress, and the next run goes on", async () => {
+    const { B, approve } = await moved();
+    const stop = new AbortController();
+    let done = 0;
+    const r = await runSync(
+      B.ports,
+      defaultSettings(),
+      ctx(),
+      { dryRun: false, signal: stop.signal, ...approve },
+      {
+        onProgress: () => {
+          if (++done === 20) {
+            stop.abort();
+          }
+        },
+      }
+    );
+    assert.deepEqual([r.status, r.abortReason], ["partial", "cancelled"]);
+    assert.ok(done >= 20 && done < 30, `${done} files`);
+    const r2 = await sync(B, "bidirectional", approve);
+    assert.equal(r2.status, "ok");
+    assert.equal(r2.countsByAction.download_create, 300 - done);
+  });
+
+  it("a stop ends a large download between two parts", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const [A, B] = [makeDevice(clock, remote), makeDevice(clock, remote)];
+    A.local.put("big.pdf", "a".repeat(40 << 20));
+    await sync(A);
+    const stop = new AbortController();
+    const readParts = remote.readParts.bind(remote);
+    let given = 0;
+    remote.readParts = async (key, opts) => {
+      const { meta, parts } = await readParts(key, opts);
+      const counted = async function* () {
+        for await (const part of parts) {
+          given++;
+          stop.abort();
+          yield part;
+        }
+      };
+      return { meta, parts: counted() };
+    };
+    const r = await sync(B, "bidirectional", { signal: stop.signal });
+    assert.deepEqual([r.status, r.abortReason], ["partial", "cancelled"]);
+    assert.equal(given, 1);
+    assert.deepEqual(r.failures, []);
+    assert.deepEqual([...B.local.files.keys()], []);
+  });
+
+  it("a stop does not wait for a request that never ends", async () => {
+    const { remote, B } = await moved();
+    const realList = remote.list.bind(remote);
+    remote.list = () => new Promise(() => {});
+    const stop = new AbortController();
+    const realSetTimeout = globalThis.setTimeout;
+    const waits: number[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: the timer runs at once
+    (globalThis as any).setTimeout = (fn: () => void, ms: number) => {
+      waits.push(ms);
+      return realSetTimeout(fn, 1);
+    };
+    try {
+      const run = runSync(B.ports, defaultSettings(), ctx(), {
+        dryRun: false,
+        signal: stop.signal,
+      });
+      await new Promise((r) => realSetTimeout(r, 5));
+      stop.abort();
+      const r = await run;
+      assert.deepEqual([r.status, r.abortReason], ["aborted", "cancelled"]);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    assert.deepEqual(waits, [10_000]);
+    remote.list = realList;
+    assert.notEqual((await sync(B)).status, "rejected_already_running");
   });
 });

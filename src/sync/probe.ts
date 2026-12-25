@@ -5,12 +5,13 @@
 
 import { needsEquality, rowOf, sameToken } from "./classify";
 import {
+  ABSENCE_SAMPLE,
   BYTE_COMPARE_MAX,
   PROBE_CONCURRENCY,
   TRANSFER_BYTE_BUDGET,
 } from "./constants";
-import { errorKind, errorMessage } from "./errors";
 import { openRemote } from "./content";
+import { errorKind, errorMessage } from "./errors";
 import { BytePool, runPool } from "./pool";
 import type {
   KeyState,
@@ -102,6 +103,8 @@ interface ProbeContext {
   local: LocalStore;
   remote: RemoteStore;
   bytes: BytePool;
+  /** Is the file in the bucket although the listing missed it? */
+  remotePresent: (key: string) => Promise<boolean>;
   opts: RunProbesOptions;
 }
 
@@ -120,7 +123,7 @@ const probeOne = async (
         res.localPresent = true;
       }
     }
-    if (req.confirmRemoteAbsent && (await c.remote.head(req.key)) !== null) {
+    if (req.confirmRemoteAbsent && (await c.remotePresent(req.key))) {
       res.remotePresent = true;
     }
     if (!req.equality || s.local === undefined || s.remote === undefined) {
@@ -178,8 +181,11 @@ const probeOne = async (
       if (c.opts.signal?.aborted) {
         return res;
       }
-      const { content, meta } = await openRemote(c.remote, R, () =>
-        c.opts.onActivity?.()
+      const { content, meta } = await openRemote(
+        c.remote,
+        R,
+        () => c.opts.onActivity?.(),
+        c.opts.signal
       );
       if (res.clientMtimeMs === undefined && meta.clientMtimeMs !== undefined) {
         res.clientMtimeMs = meta.clientMtimeMs;
@@ -217,7 +223,41 @@ export interface RunProbesOptions {
   transferByteBudget?: number;
   /** Called after each probe and each part of a comparison (watchdog progress). */
   onActivity?: () => void;
+  /** Called after each probe with the number of finished probes. */
+  onProbed?: (done: number) => void;
+  /**
+   * A19: the files that a second listing found, of all whose absence is to be confirmed. Without
+   * it, each of them is asked for with a request of its own.
+   */
+  existing?: ReadonlySet<string>;
 }
+
+/**
+ * A19: a file that two listings miss is gone. A cached or otherwise wrong answer could be wrong
+ * twice, though, so some of the files, spread over all of them, are asked for one by one.
+ */
+const absenceCheck = (
+  requests: ProbeRequest[],
+  remote: RemoteStore,
+  existing: ReadonlySet<string> | undefined
+) => {
+  const head = async (key: string) => (await remote.head(key)) !== null;
+  if (existing === undefined) {
+    return head;
+  }
+  const absent = requests.filter(
+    (x) => x.confirmRemoteAbsent && !existing.has(x.key)
+  );
+  const n = Math.min(ABSENCE_SAMPLE, absent.length);
+  const sample = new Set(
+    Array.from(
+      { length: n },
+      (_, i) => absent[Math.floor((i * absent.length) / n)].key
+    )
+  );
+  return async (key: string) =>
+    existing.has(key) || (sample.has(key) && (await head(key)));
+};
 
 /** Runs the probes, 16 at a time. Never throws: errors are in the results. */
 export const runProbes = async (
@@ -232,8 +272,10 @@ export const runProbes = async (
     local: ports.local,
     remote: ports.remote,
     bytes: new BytePool(opts.transferByteBudget ?? TRANSFER_BYTE_BUDGET),
+    remotePresent: absenceCheck(requests, ports.remote, opts.existing),
     opts,
   };
+  let done = 0;
   await runPool(
     requests,
     PROBE_CONCURRENCY,
@@ -252,6 +294,7 @@ export const runProbes = async (
         }
       }
       opts.onActivity?.();
+      opts.onProbed?.(++done);
     },
     () => opts.signal?.aborted === true
   );

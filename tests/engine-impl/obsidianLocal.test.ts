@@ -481,6 +481,18 @@ describe("Engine impl: Obsidian local store", () => {
       assert.deepEqual(await mobileStore(a).list(), await makeStore(b).list());
     });
 
+    it("counts the files while it lists", async () => {
+      const seen: number[] = [];
+      const { files } = await mobileStore(fill(new FakeMobileAdapter())).list(
+        (n) => seen.push(n)
+      );
+      assert.deepEqual(
+        seen,
+        [...seen].sort((a, b) => a - b)
+      );
+      assert.equal(seen.pop(), files.length);
+    });
+
     it("works without the internal file system", async () => {
       const a = fill(new FakeAdapter());
       assert.deepEqual(await mobileStore(a).list(), await expected());

@@ -137,11 +137,7 @@ export interface EngineConstants {
 
 /** What started the run. Mirrors the plugin's existing trigger sources. */
 export type SyncTrigger =
-  | "manual"
-  | "dry"
-  | "auto"
-  | "auto_once_init"
-  | "auto_sync_on_save";
+  "manual" | "dry" | "auto" | "auto_once_init" | "auto_sync_on_save";
 
 export interface RunContext {
   /** The plugin's per-vault random id. Partitions the history store. */
@@ -241,8 +237,7 @@ export interface BaseRecord {
 }
 
 export type BaseChange =
-  | { kind: "upsert"; record: BaseRecord }
-  | { kind: "remove"; key: string };
+  { kind: "upsert"; record: BaseRecord } | { kind: "remove"; key: string };
 
 // ---------------------------------------------------------------------------
 // Entities and listings (DESIGN.md section 3.2)
@@ -256,8 +251,7 @@ export interface LocalFile {
 }
 
 export type LocalStatResult =
-  | { kind: "file"; file: LocalFile }
-  | { kind: "folder"; key: string };
+  { kind: "file"; file: LocalFile } | { kind: "folder"; key: string };
 
 export interface LocalListing {
   files: LocalFile[];
@@ -319,8 +313,7 @@ export interface RemoteCapabilities {
 
 /** Precondition for a remote write. Enforced by the server only if conditionalWrites is true. */
 export type RemoteWriteExpectation =
-  | { kind: "absent" }
-  | { kind: "token"; token: string };
+  { kind: "absent" } | { kind: "token"; token: string };
 
 export interface RemoteReadResult {
   bytes: ArrayBuffer;
@@ -348,8 +341,22 @@ export interface RemoteStore {
   describe(): RemoteIdentity;
   /** Never throws: errors map to "unknown" / false. */
   capabilities(): Promise<RemoteCapabilities>;
-  /** Complete listing or throw (REQUIREMENTS RS4, S3). */
-  list(signal?: AbortSignal): Promise<RemoteListing>;
+  /**
+   * Complete listing or throw (REQUIREMENTS RS4, S3). `onProgress` gets the number of files so
+   * far.
+   */
+  list(
+    signal?: AbortSignal,
+    onProgress?: (files: number) => void
+  ): Promise<RemoteListing>;
+  /**
+   * AMENDMENTS-1 A19: which of these files are there, from a complete listing of its own (or
+   * throw). It changes nothing in what the last list() told about them.
+   */
+  findExisting?(
+    keys: string[],
+    opts?: { signal?: AbortSignal; onProgress?: (files: number) => void }
+  ): Promise<Set<string>>;
   /** null when the object does not exist. */
   head(key: string): Promise<RemoteObjectMeta | null>;
   /**
@@ -389,7 +396,7 @@ export interface RemoteStore {
 /** Local store port over the vault. Applies no skip rules: the engine does. */
 export interface LocalStore {
   /** Complete listing or throw. Vault files plus, if enabled, the whole config dir. */
-  list(): Promise<LocalListing>;
+  list(onProgress?: (files: number) => void): Promise<LocalListing>;
   /** null when nothing exists at the path. Must agree with list() for unchanged files. */
   stat(key: string): Promise<LocalStatResult | null>;
   read(key: string): Promise<ArrayBuffer>;
@@ -502,11 +509,7 @@ export type SkipReason =
 
 /** Where a key was seen. */
 export type KeySource =
-  | "local"
-  | "remote"
-  | "base"
-  | "local_folder"
-  | "remote_marker";
+  "local" | "remote" | "base" | "local_folder" | "remote_marker";
 
 export interface SkippedEntry {
   key: string;
@@ -630,8 +633,7 @@ export type PlanSkipReason =
 
 /** Skip reasons decided by the executor's pre-checks (S10). */
 export type RuntimeSkipReason =
-  | "local_changed_during_sync"
-  | "remote_changed_during_sync";
+  "local_changed_during_sync" | "remote_changed_during_sync";
 
 /** Execution groups (DESIGN.md 9.1). G5 (folder clean-up) has no plan items. */
 export type ExecGroup = "G0" | "G1" | "G2" | "G3" | "G4";
@@ -820,18 +822,22 @@ export interface SyncWarning {
   keys?: string[];
 }
 
+/** AMENDMENTS-1 A19: how far a phase before "executing" is. */
+export type SyncStep =
+  /** Files found so far. */
+  | { phase: "listing"; local: number; remote: number }
+  /** Files checked so far. */
+  | { phase: "probing"; done: number; total: number };
+
 export interface SyncCallbacks {
   onPhase?(phase: SyncPhase): void;
+  onStep?(step: SyncStep): void;
   onProgress?(progress: SyncProgress): void;
   onWarning?(warning: SyncWarning): void;
 }
 
 export type SyncRunStatus =
-  | "ok"
-  | "partial"
-  | "aborted"
-  | "dry_run"
-  | "rejected_already_running";
+  "ok" | "partial" | "aborted" | "dry_run" | "rejected_already_running";
 
 export interface OpFailure {
   key: string;
@@ -871,6 +877,8 @@ export interface SyncResult {
   plan?: SyncPlan;
   startedAtMs: number;
   durationMs: number;
+  /** AMENDMENTS-1 A19: how long each phase took. */
+  phaseMs?: Partial<Record<SyncPhase, number>>;
 }
 
 /** Engine entry point (DESIGN.md section 2). Never throws: errors are in the result. */

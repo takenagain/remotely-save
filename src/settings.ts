@@ -10,7 +10,6 @@ import {
 } from "obsidian";
 import type { ConflictActionType, SyncModeType } from "./baseTypes";
 import { messyConfigToNormal } from "./configPersist";
-import { exportVaultSyncPlansToFiles } from "./debugMode";
 import { getClient } from "./fsGetter";
 import { simpleTransRemotePrefix } from "./fsS3";
 import type { TransItemType } from "./i18n";
@@ -30,13 +29,13 @@ import {
 } from "./pathPatterns";
 import { S3KeyModal, type S3KeyModalView } from "./s3KeyModal";
 import {
-  SecretResolutionError,
   decodeS3Key,
   hideSecretValues,
   listMissingSecrets,
   listS3Keys,
   maskKeyId,
   resolveS3Key,
+  SecretResolutionError,
 } from "./secrets";
 import { addHelp, addNameHelp } from "./settingsHelp";
 import {
@@ -45,9 +44,9 @@ import {
   SyncConfigDirModal,
 } from "./settingsModals";
 import {
+  asHiddenFolderList,
   CONFLICT_ACTIONS,
   SYNC_MODES,
-  asHiddenFolderList,
   toEngineSettings,
 } from "./settingsModel";
 import {
@@ -753,7 +752,7 @@ const renderSyncBehaviourGroup = (
     isPreset
   );
 
-  let guardCustomText: TextComponent | undefined = undefined;
+  let guardCustomText: TextComponent | undefined;
   guardCustomSetting.addText((text) => {
     text.inputEl.type = "number";
     guardCustomText = text;
@@ -1036,17 +1035,6 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     .setName(t("settings_viewconsolelog"))
     .setDesc(stringToFragment(t("settings_viewconsolelog_desc")));
 
-  const exportSyncPlans = async (howMany: number, onlyChange: boolean) => {
-    const exported = await exportVaultSyncPlansToFiles(
-      plugin.db,
-      app.vault,
-      plugin.vaultRandomID,
-      howMany,
-      onlyChange,
-      `${plugin.manifest.dir}/debug/`
-    );
-    new Notice(t("settings_syncplans_notice", { path: exported }));
-  };
   const syncPlansSetting = addNameHelp(
     new Setting(parent).setName(t("settings_syncplans")),
     t("settings_syncplans_desc")
@@ -1060,7 +1048,7 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
   for (const [label, howMany, onlyChange] of syncPlanButtons) {
     syncPlansSetting.addButton((button) => {
       button.setButtonText(t(label));
-      button.onClick(() => exportSyncPlans(howMany, onlyChange));
+      button.onClick(() => plugin.exportSyncPlans(howMany, onlyChange));
     });
   }
 
@@ -1119,7 +1107,7 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
           plugin.vaultRandomID,
           -1
         );
-        plugin.updateLastSyncMsg(undefined, "not_syncing", null, null);
+        plugin.updateLastSyncMsg(null, null);
         new Notice(t("settings_resetstatusbar_notice"));
       });
     });

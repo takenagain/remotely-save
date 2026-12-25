@@ -323,7 +323,8 @@ For each key the plan would delete (B6 or B8 in bidirectional mode outside first
 phase confirms the absence on the other side: `LocalStore.stat(key)` must return `null` (B6), and
 `RemoteStore.head(key)` must return `null` (B8). A positive answer aborts the run with
 `local_listing_inconsistent` or `remote_listing_inconsistent`. This catches a vault that was not
-fully loaded, a listing bug, or a decryption mapping bug, before anything is deleted.
+fully loaded, a listing bug, or a decryption mapping bug, before anything is deleted. For many keys,
+a second listing takes the place of most HEAD requests (AMENDMENTS-1 A19).
 
 ### 4.6 Probe errors
 
@@ -630,12 +631,14 @@ mtime, or the bytes match. It is adopted without a transfer or a conflict.
 
 `SyncRunOptions.signal` (AbortSignal) is checked before each operation starts. Running operations
 finish and record their base. After 10 consecutive operation failures the executor starts no new
-operation (`too_many_failures`). Status is then `partial`.
+operation (`too_many_failures`). Status is then `partial`. AMENDMENTS-1 A19 limits how long a
+cancelled run may take to end.
 
 ### 9.6 Run lock
 
-The plugin keeps an in-memory `isSyncing` flag per vault (existing `markIsSyncingFunc`). A second
-trigger returns `rejected_already_running` without touching anything (S12).
+The engine keeps the vaults with a run in progress in memory. A second trigger returns
+`rejected_already_running` without touching anything (S12). The plugin itself starts no second run:
+for a manual trigger it shows the progress of the running one, with a button that stops it.
 
 ### 9.7 Finalisation
 

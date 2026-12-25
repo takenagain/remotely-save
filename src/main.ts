@@ -1,7 +1,8 @@
 import throttle from "lodash/throttle";
-import { FileText, RefreshCcw, RotateCcw, createElement } from "lucide";
+import { createElement, FileText, RefreshCcw, RotateCcw } from "lucide";
 import {
   type App,
+  addIcon,
   Events,
   FileSystemAdapter,
   Modal,
@@ -9,9 +10,8 @@ import {
   Platform,
   Plugin,
   Setting,
-  TFolder,
-  addIcon,
   setIcon,
+  TFolder,
 } from "obsidian";
 import type {
   RemotelySavePluginSettings,
@@ -20,19 +20,19 @@ import type {
 import { COMMAND_URI } from "./baseTypes";
 import { messyConfigToNormal, normalConfigToMessy } from "./configPersist";
 import { exportVaultSyncPlansToFiles } from "./debugMode";
-import { I18n } from "./i18n";
 import type { LangTypeAndAuto, TransItemType } from "./i18n";
+import { I18n } from "./i18n";
 import {
-  type SettingsLinkContent,
   applySettingsLink,
   parseSettingsLink,
+  type SettingsLinkContent,
 } from "./importExport";
 import {
-  type InternalDBs,
   clearAllLoggerOutputRecords,
   clearExpiredSyncPlanRecords,
   getLastFailedSyncTimeByVault,
   getLastSuccessSyncTimeByVault,
+  type InternalDBs,
   insertSyncPlanRecordByVault,
   prepareDBs,
   upsertLastFailedSyncTimeByVault,
@@ -40,15 +40,16 @@ import {
   upsertPluginVersionByVault,
 } from "./localdb";
 import { changeMobileStatusBar } from "./misc";
+import { keepScreenOn, shareFile } from "./mobile";
 import {
-  type SecretField,
-  type SecretMigrationFailure,
-  SecretResolutionError,
-  type SecretStore,
   assertS3KeySet,
   getSecretStore,
   migrateSecrets,
   removeLegacyS3Secrets,
+  type SecretField,
+  type SecretMigrationFailure,
+  SecretResolutionError,
+  type SecretStore,
   withResolvedSecrets,
 } from "./secrets";
 import { RemotelySaveSettingTab } from "./settings";
@@ -61,6 +62,7 @@ import { createS3RemoteStore } from "./sync/adapters/s3RemoteFactory";
 import { webHasher } from "./sync/adapters/webHasher";
 import { MOBILE_TRANSFER_BYTE_BUDGET } from "./sync/constants";
 import { runSync } from "./sync/engine";
+import { errorMessage } from "./sync/errors";
 import { approvalOf } from "./sync/plan";
 import type {
   AbortReason,
@@ -68,10 +70,11 @@ import type {
   GuardEvaluation,
   MissingEvaluation,
   PlanAction,
-  SyncPhase,
   SyncPlan,
   SyncResult,
 } from "./sync/types";
+import { progressOf, type RunningSync } from "./syncProgress";
+import { SyncProgressModal } from "./syncProgressModal";
 
 const iconNameSyncWait = `remotely-save-sync-wait`;
 const iconNameSyncRunning = `remotely-save-sync-running`;
@@ -99,6 +102,15 @@ const getIconSvg = () => {
   return res;
 };
 
+/** Stops that only the user can resolve. */
+const NEEDS_USER: (AbortReason | undefined)[] = [
+  "guard_tripped",
+  "local_empty_with_history",
+  "local_mostly_missing_with_history",
+  "remote_empty_with_history",
+  "remote_mostly_missing_with_history",
+];
+
 const getStatusBarShortMsgFromSyncSource = (
   t: (x: TransItemType, vars?: any) => string,
   s: SyncTriggerSourceType | undefined
@@ -125,11 +137,10 @@ const getStatusBarShortMsgFromSyncSource = (
 export default class RemotelySavePlugin extends Plugin {
   settings!: RemotelySavePluginSettings;
   db!: InternalDBs;
-  isSyncing!: boolean;
+  private running?: RunningSync;
   hasPendingSyncOnSave!: boolean;
   statusBarElement!: HTMLSpanElement;
   currLogLevel!: string;
-  currSyncMsg?: string;
   syncRibbon?: HTMLElement;
   autoRunIntervalID?: number;
   syncOnSaveIntervalID?: number;
@@ -144,9 +155,15 @@ export default class RemotelySavePlugin extends Plugin {
   syncHistory = new IdbHistoryStore();
   /** A missing-secret notice was already shown for an automatic sync. */
   private secretErrorShown = false;
+  /** Likewise for an automatic sync that stops because the user has to decide. */
+  private decisionShown = false;
   /** Secrets the load could not move to the keychain, until reported. */
   private secretMigrationFailures: SecretMigrationFailure[] = [];
   private syncVaultId?: string;
+
+  get isSyncing() {
+    return this.running !== undefined;
+  }
 
   /**
    * AMENDMENTS-1 A5: the history is keyed by a random id kept in this plugin's own folder,
@@ -197,32 +214,42 @@ export default class RemotelySavePlugin extends Plugin {
     const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
     const pluginName = this.manifest.name;
     // Notices only for runs the user started (as before).
+    const byUser = triggerSource === "manual" || triggerSource === "dry";
     const notice = (msg: string, timeout?: number) => {
-      if (triggerSource === "manual" || triggerSource === "dry") {
+      if (byUser) {
         new Notice(msg, timeout);
       }
     };
 
-    if (this.isSyncing) {
-      notice(
-        t("syncrun_alreadyrunning", {
-          pluginName,
-          syncStatus: "running",
-          newTriggerSource: triggerSource,
-        })
-      );
-      if (this.currSyncMsg !== undefined && this.currSyncMsg !== "") {
-        notice(this.currSyncMsg);
+    if (this.running !== undefined) {
+      if (byUser) {
+        this.showRunningSync();
       }
       return;
     }
-    this.isSyncing = true;
-    const verbose = this.settings.currLogLevel !== "info";
+    const stop = new AbortController();
+    const running: RunningSync = {
+      source: triggerSource,
+      startedAtMs: Date.now(),
+      phase: "preflight",
+      stopping: false,
+      stop: () => {
+        running.stopping = true;
+        stop.abort();
+      },
+    };
+    this.running = running;
+    let hideProgress: (() => void) | undefined;
+    let letScreenSleep: (() => void) | undefined;
     const configDir = this.app.vault.configDir;
 
-    let remote: S3RemoteStore | undefined = undefined;
-    let result: SyncResult | undefined = undefined;
+    let remote: S3RemoteStore | undefined;
+    let result: SyncResult | undefined;
     try {
+      hideProgress = this.showProgress(running, byUser);
+      if (byUser && Platform.isMobileApp) {
+        letScreenSleep = keepScreenOn();
+      }
       // Secrets from the keychain; a missing one throws here, before the
       // engine could see an empty password.
       const resolved = this.getResolvedSettings();
@@ -260,23 +287,21 @@ export default class RemotelySavePlugin extends Plugin {
           approvedChanges: opts.approvedChanges,
           approvedMissing: opts.approvedMissing,
           includePlanInResult: true,
+          signal: stop.signal,
           transferByteBudget: Platform.isMobileApp
             ? MOBILE_TRANSFER_BYTE_BUDGET
             : undefined,
         },
         {
-          onPhase: (phase) =>
-            this.showSyncPhase(triggerSource, phase, verbose, notice),
-          onProgress: (p) =>
-            this.setCurrSyncMsg(
-              t,
-              triggerSource,
-              p.done,
-              p.total,
-              p.key,
-              p.action,
-              triggerSource
-            ),
+          onPhase: (phase) => {
+            running.phase = phase;
+          },
+          onStep: (step) => {
+            running.step = step;
+          },
+          onProgress: (progress) => {
+            running.progress = progress;
+          },
           onWarning: (w) => {
             console.warn(w);
             notice(
@@ -294,13 +319,9 @@ export default class RemotelySavePlugin extends Plugin {
       if (secretMsg !== undefined) {
         // Shown for automatic runs too (once per load): nothing syncs until
         // the secret is fixed.
-        if (
-          triggerSource === "manual" ||
-          triggerSource === "dry" ||
-          !this.secretErrorShown
-        ) {
+        if (byUser || !this.secretErrorShown) {
           this.secretErrorShown = true;
-          new Notice(secretMsg, 15 * 1000);
+          new Notice(secretMsg, this.failureNoticeMs());
         }
       } else {
         notice(
@@ -308,7 +329,7 @@ export default class RemotelySavePlugin extends Plugin {
             pluginName,
             message: (e as Error)?.message ?? String(e),
           }),
-          10 * 1000
+          this.failureNoticeMs()
         );
       }
     } finally {
@@ -317,8 +338,12 @@ export default class RemotelySavePlugin extends Plugin {
       } catch (e) {
         // nothing to release
       }
-      this.isSyncing = false;
-      this.currSyncMsg = "";
+      this.running = undefined;
+      if (running.stopping) {
+        this.hasPendingSyncOnSave = false; // or the next sync would start at once
+      }
+      hideProgress?.();
+      letScreenSleep?.();
       if (this.syncRibbon !== undefined) {
         setIcon(this.syncRibbon, iconNameSyncWait);
         this.syncRibbon.setAttribute("aria-label", pluginName);
@@ -329,38 +354,107 @@ export default class RemotelySavePlugin extends Plugin {
     this.syncEvent?.trigger("SYNC_DONE");
   }
 
-  /** Ribbon, status bar and step notices per engine phase (DESIGN.md section 11). */
-  showSyncPhase(
-    s: SyncTriggerSourceType,
-    phase: SyncPhase,
-    verbose: boolean,
-    notice: (msg: string, timeout?: number) => void
-  ) {
+  /**
+   * Ribbon and status bar while a sync runs. Without a status bar, a sync that the user started
+   * has a notice instead. Returns the function that ends it.
+   */
+  private showProgress(run: RunningSync, byUser: boolean) {
     const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
     const pluginName = this.manifest.name;
-    switch (phase) {
-      case "preflight":
-        if (this.syncRibbon !== undefined) {
-          setIcon(this.syncRibbon, iconNameSyncRunning);
-          this.syncRibbon.setAttribute(
-            "aria-label",
-            t("syncrun_syncingribbon", { pluginName, triggerSource: s })
-          );
-        }
-        this.updateLastSyncMsg(s, "syncing", -1, -1);
-        notice(
-          t(s === "dry" ? "syncrun_start_dry" : "syncrun_start", { pluginName })
+    if (this.syncRibbon !== undefined) {
+      setIcon(this.syncRibbon, iconNameSyncRunning);
+      this.syncRibbon.setAttribute(
+        "aria-label",
+        t("syncrun_syncingribbon", { pluginName, triggerSource: run.source })
+      );
+    }
+    let message: Notice | undefined;
+    if (byUser) {
+      const start = t(
+        run.source === "dry" ? "syncrun_start_dry" : "syncrun_start",
+        { pluginName }
+      );
+      if (this.statusBarElement !== undefined) {
+        new Notice(start);
+      } else {
+        message = new Notice(start, 0);
+        message.containerEl.addEventListener("click", () =>
+          this.showRunningSync()
         );
-        break;
-      case "listing":
-      case "planning":
-      case "executing":
-        if (verbose) {
-          notice(t(`syncrun_phase_${phase}` as TransItemType));
-        }
-        break;
-      default:
-        break;
+      }
+    }
+    const prefix = getStatusBarShortMsgFromSyncSource(t, run.source);
+    const show = () => {
+      const text = prefix + progressOf(t, run).text;
+      this.statusBarElement?.setText(text);
+      this.statusBarElement?.setAttribute(
+        "aria-label",
+        run.progress === undefined ? text : `${text}: ${run.progress.key}`
+      );
+      message?.setMessage(`${pluginName}: ${text}`);
+    };
+    show();
+    const timer = window.setInterval(show, 500);
+    return () => {
+      window.clearInterval(timer);
+      message?.hide();
+    };
+  }
+
+  /** The dialog with the progress of the sync that runs, if one does. */
+  private showRunningSync() {
+    const run = this.running;
+    if (run === undefined) {
+      return;
+    }
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    new SyncProgressModal(
+      this.app,
+      t,
+      run,
+      getStatusBarShortMsgFromSyncSource(t, run.source),
+      () => this.running === run
+    ).open();
+  }
+
+  /** On a phone or tablet a failure stays until it is tapped: the sync takes long there. */
+  private failureNoticeMs() {
+    return Platform.isMobile ? 0 : 15 * 1000;
+  }
+
+  /**
+   * Writes the latest sync plans to a file in the plugin's folder. Nobody can open that folder on
+   * a phone or tablet, so there the share sheet opens with the file.
+   */
+  async exportSyncPlans(howMany: number, onlyChange: boolean) {
+    const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
+    const preparing = new Notice(t("settings_syncplans_preparing"), 0);
+    try {
+      const path = await exportVaultSyncPlansToFiles(
+        this.db,
+        this.app.vault,
+        this.vaultRandomID,
+        howMany,
+        onlyChange,
+        `${this.manifest.dir}/debug/`
+      );
+      preparing.hide();
+      if (!Platform.isMobileApp || !(await shareFile(this.app, path))) {
+        new Notice(
+          t("settings_syncplans_notice", { path }),
+          this.failureNoticeMs()
+        );
+      }
+    } catch (e) {
+      console.error(e);
+      preparing.hide();
+      new Notice(
+        t("syncrun_warning", {
+          pluginName: this.manifest.name,
+          message: errorMessage(e),
+        }),
+        this.failureNoticeMs()
+      );
     }
   }
 
@@ -372,20 +466,19 @@ export default class RemotelySavePlugin extends Plugin {
   ) {
     const t = (x: TransItemType, vars?: any) => this.i18n.t(x, vars);
     const pluginName = this.manifest.name;
-    if (result === undefined || result.status !== "dry_run") {
+    const stoppedByUser = result?.abortReason === "cancelled";
+    if (result?.status !== "dry_run" && !stoppedByUser) {
       if (result?.status === "ok") {
         const ts = Date.now();
         await upsertLastSuccessSyncTimeByVault(this.db, this.vaultRandomID, ts);
-        this.updateLastSyncMsg(s, "not_syncing", ts, null);
+        this.updateLastSyncMsg(ts, null);
       } else if (result?.status !== "rejected_already_running") {
         const ts = Date.now();
         await upsertLastFailedSyncTimeByVault(this.db, this.vaultRandomID, ts);
-        this.updateLastSyncMsg(s, "not_syncing", null, ts);
+        this.updateLastSyncMsg(null, ts);
       }
     } else {
       this.updateLastSyncMsg(
-        undefined,
-        "not_syncing",
         await getLastSuccessSyncTimeByVault(this.db, this.vaultRandomID),
         await getLastFailedSyncTimeByVault(this.db, this.vaultRandomID)
       );
@@ -399,7 +492,9 @@ export default class RemotelySavePlugin extends Plugin {
     for (const f of result.failures) {
       console.error(`${pluginName}: ${f.action} ${f.key}: ${f.message}`);
     }
-    if (plan !== undefined) {
+    const stopped =
+      result.abortReason === "stalled" || result.abortReason === "cancelled";
+    if (plan !== undefined || stopped || s === "manual") {
       try {
         await insertSyncPlanRecordByVault(
           this.db,
@@ -420,8 +515,22 @@ export default class RemotelySavePlugin extends Plugin {
       delLocal: c.delete_local ?? 0,
       conflicts: result.conflicts.length,
     };
+    const problem = (msg: string) => notice(msg, this.failureNoticeMs());
+    if (stopped) {
+      const msg = t("syncrun_warning", {
+        pluginName,
+        message: this.abortText(result.abortReason, result.abortDetail),
+      });
+      if (result.abortReason === "cancelled") {
+        new Notice(msg); // the user stopped it, whatever started it
+      } else {
+        problem(msg);
+      }
+      return;
+    }
     switch (result.status) {
       case "ok":
+        this.decisionShown = false;
         notice(t("syncrun_done", { pluginName, ...counts }));
         break;
       case "dry_run":
@@ -436,14 +545,13 @@ export default class RemotelySavePlugin extends Plugin {
             : r !== undefined
               ? `${r.key}: ${r.reason}`
               : this.abortText(result.abortReason, result.abortDetail);
-        notice(
+        problem(
           t("syncrun_partial", {
             pluginName,
             failures: `${result.failures.length}`,
             skipped: `${result.runtimeSkips.length}`,
             first,
-          }),
-          10 * 1000
+          })
         );
         break;
       }
@@ -463,13 +571,22 @@ export default class RemotelySavePlugin extends Plugin {
         ) {
           new MissingFilesModal(this.app, this, result.missing, plan).open();
         } else {
-          notice(
-            t("syncrun_aborted", {
-              pluginName,
-              reason: this.abortText(result.abortReason, result.abortDetail),
-            }),
-            15 * 1000
-          );
+          const msg = t("syncrun_aborted", {
+            pluginName,
+            reason: this.abortText(result.abortReason, result.abortDetail),
+          });
+          if (
+            s !== "manual" &&
+            s !== "dry" &&
+            !this.decisionShown &&
+            NEEDS_USER.includes(result.abortReason)
+          ) {
+            // Shown once per load: nothing syncs until the user decides.
+            this.decisionShown = true;
+            new Notice(msg, this.failureNoticeMs());
+          } else {
+            problem(msg);
+          }
         }
         break;
       default:
@@ -496,8 +613,6 @@ export default class RemotelySavePlugin extends Plugin {
     addIcon(iconNameSyncRunning, iconSvgSyncRunning);
     addIcon(iconNameLogs, iconSvgLogs);
 
-    this.currSyncMsg = "";
-    this.isSyncing = false;
     this.hasPendingSyncOnSave = false;
 
     this.syncEvent = new Events();
@@ -577,11 +692,12 @@ export default class RemotelySavePlugin extends Plugin {
       const statusBarItem = this.addStatusBarItem();
       this.statusBarElement = statusBarItem.createEl("span");
       this.statusBarElement.setAttribute("data-tooltip-position", "top");
+      this.registerDomEvent(statusBarItem, "click", () =>
+        this.showRunningSync()
+      );
 
       if (!this.isSyncing) {
         this.updateLastSyncMsg(
-          undefined,
-          "not_syncing",
           await getLastSuccessSyncTimeByVault(this.db, this.vaultRandomID),
           await getLastFailedSyncTimeByVault(this.db, this.vaultRandomID)
         );
@@ -591,8 +707,6 @@ export default class RemotelySavePlugin extends Plugin {
         window.setInterval(async () => {
           if (!this.isSyncing) {
             this.updateLastSyncMsg(
-              undefined,
-              "not_syncing",
               await getLastSuccessSyncTimeByVault(this.db, this.vaultRandomID),
               await getLastFailedSyncTimeByVault(this.db, this.vaultRandomID)
             );
@@ -619,73 +733,25 @@ export default class RemotelySavePlugin extends Plugin {
       },
     });
 
-    this.addCommand({
-      id: "export-sync-plans-1-only-change",
-      name: t("command_exportsyncplans_1_only_change"),
-      icon: iconNameLogs,
-      callback: async () => {
-        const exported = await exportVaultSyncPlansToFiles(
-          this.db,
-          this.app.vault,
-          this.vaultRandomID,
-          1,
-          true,
-          `${this.manifest.dir}/debug/`
-        );
-        new Notice(t("settings_syncplans_notice", { path: exported }));
-      },
-    });
-
-    this.addCommand({
-      id: "export-sync-plans-1",
-      name: t("command_exportsyncplans_1"),
-      icon: iconNameLogs,
-      callback: async () => {
-        const exported = await exportVaultSyncPlansToFiles(
-          this.db,
-          this.app.vault,
-          this.vaultRandomID,
-          1,
-          false,
-          `${this.manifest.dir}/debug/`
-        );
-        new Notice(t("settings_syncplans_notice", { path: exported }));
-      },
-    });
-
-    this.addCommand({
-      id: "export-sync-plans-5",
-      name: t("command_exportsyncplans_5"),
-      icon: iconNameLogs,
-      callback: async () => {
-        const exported = await exportVaultSyncPlansToFiles(
-          this.db,
-          this.app.vault,
-          this.vaultRandomID,
-          5,
-          false,
-          `${this.manifest.dir}/debug/`
-        );
-        new Notice(t("settings_syncplans_notice", { path: exported }));
-      },
-    });
-
-    this.addCommand({
-      id: "export-sync-plans-all",
-      name: t("command_exportsyncplans_all"),
-      icon: iconNameLogs,
-      callback: async () => {
-        const exported = await exportVaultSyncPlansToFiles(
-          this.db,
-          this.app.vault,
-          this.vaultRandomID,
-          -1,
-          false,
-          `${this.manifest.dir}/debug/`
-        );
-        new Notice(t("settings_syncplans_notice", { path: exported }));
-      },
-    });
+    const exports: [string, TransItemType, number, boolean][] = [
+      [
+        "export-sync-plans-1-only-change",
+        "command_exportsyncplans_1_only_change",
+        1,
+        true,
+      ],
+      ["export-sync-plans-1", "command_exportsyncplans_1", 1, false],
+      ["export-sync-plans-5", "command_exportsyncplans_5", 5, false],
+      ["export-sync-plans-all", "command_exportsyncplans_all", -1, false],
+    ];
+    for (const [id, name, howMany, onlyChange] of exports) {
+      this.addCommand({
+        id,
+        name: t(name),
+        icon: iconNameLogs,
+        callback: () => this.exportSyncPlans(howMany, onlyChange),
+      });
+    }
 
     this.settingTab = new RemotelySaveSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
@@ -717,6 +783,7 @@ export default class RemotelySavePlugin extends Plugin {
 
   async onunload() {
     console.info(`unloading plugin ${this.manifest.id}`);
+    this.running?.stop(); // an update loads a new copy, which does not know of this sync
     this.syncRibbon = undefined;
     if (this.appContainerObserver !== undefined) {
       this.appContainerObserver.disconnect();
@@ -1053,33 +1120,7 @@ export default class RemotelySavePlugin extends Plugin {
     });
   }
 
-  setCurrSyncMsg(
-    t: (x: TransItemType, vars?: any) => string,
-    s: SyncTriggerSourceType,
-    i: number,
-    totalCount: number,
-    pathName: string,
-    decision: string,
-    triggerSource: SyncTriggerSourceType
-  ) {
-    const L = `${totalCount}`.length;
-    const iStr = `${i}`.padStart(L, "0");
-    const prefix = getStatusBarShortMsgFromSyncSource(t, s);
-    const shortMsg = prefix + `Syncing ${iStr}/${totalCount}`;
-    const longMsg =
-      prefix +
-      `Syncing progress=${iStr}/${totalCount},decision=${decision},path=${pathName},source=${triggerSource}`;
-    this.currSyncMsg = longMsg;
-
-    if (this.statusBarElement !== undefined) {
-      this.statusBarElement.setText(shortMsg);
-      this.statusBarElement.setAttribute("aria-label", longMsg);
-    }
-  }
-
   updateLastSyncMsg(
-    s: SyncTriggerSourceType | undefined,
-    syncStatus: "not_syncing" | "syncing",
     lastSuccessSyncMillis: number | null | undefined,
     lastFailedSyncMillis: number | null | undefined
   ) {
@@ -1102,10 +1143,7 @@ export default class RemotelySavePlugin extends Plugin {
     const isSuccess =
       (lastSuccessSyncMillis ?? -999) >= (lastFailedSyncMillis ?? -999);
 
-    if (syncStatus === "syncing") {
-      lastSyncMsg =
-        getStatusBarShortMsgFromSyncSource(t, s!) + t("statusbar_syncing");
-    } else if (inputTs > 0) {
+    if (inputTs > 0) {
       let prefix = "";
       if (isSuccess) {
         prefix = t("statusbar_sync_status_prefix_success");

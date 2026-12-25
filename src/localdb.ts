@@ -1,9 +1,11 @@
 import localforage from "localforage";
 import { extendPrototype as ep1 } from "localforage-getitems";
 import { extendPrototype as ep2 } from "localforage-removeitems";
+
 ep1(localforage);
 ep2(localforage);
 export type LocalForage = typeof localforage;
+
 import { nanoid } from "nanoid";
 
 import type { Entity, ServiceType } from "./baseTypes";
@@ -382,22 +384,20 @@ export const clearAllSyncPlanRecords = async (db: InternalDBs) => {
   await db.syncPlansTbl.clear();
 };
 
-export const readAllSyncPlanRecordTextsByVault = async (
+/** The stored sync runs of a vault, the newest first. They are large: only one is read at a time. */
+export const syncPlanRecordTextsByVault = async function* (
   db: InternalDBs,
   vaultRandomID: string
-) => {
-  const records = [] as SyncPlanRecord[];
-  await db.syncPlansTbl.iterate((value, key, iterationNumber) => {
-    if (key.startsWith(`${vaultRandomID}\t`)) {
-      records.push(value as SyncPlanRecord);
+): AsyncGenerator<string> {
+  const tsOf = (key: string) => Number.parseInt(key.split("\t")[1]);
+  const keys = (await db.syncPlansTbl.keys())
+    .filter((key) => key.startsWith(`${vaultRandomID}\t`))
+    .sort((a, b) => tsOf(b) - tsOf(a));
+  for (const key of keys) {
+    const record: SyncPlanRecord | null = await db.syncPlansTbl.getItem(key);
+    if (record !== null) {
+      yield record.syncPlan;
     }
-  });
-  records.sort((a, b) => -(a.ts - b.ts)); // descending
-
-  if (records === undefined) {
-    return [] as string[];
-  } else {
-    return records.map((x) => x.syncPlan);
   }
 };
 

@@ -99,6 +99,36 @@ describe("Engine impl: probes (A7, A13, A15)", () => {
     assert.equal(p["a.md"].equal, undefined);
   });
 
+  it("A19: after a second listing, 16 of the missing files are asked for one by one", async () => {
+    for (const n of [0, 1, 16, 17, 33, 250, 14276]) {
+      const { local, remote } = setup();
+      const asked: string[] = [];
+      remote.head = async (key) => {
+        asked.push(key);
+        return null;
+      };
+      const keys = Array.from(
+        { length: n },
+        (_, i): KeyState => ({
+          key: `${i}.md`,
+          localState: "unchanged",
+          remoteState: "deleted",
+        })
+      );
+      const requests = keys.map(({ key }) => ({
+        key,
+        equality: false,
+        needClientMtime: false,
+        confirmLocalAbsent: false,
+        confirmRemoteAbsent: true,
+      }));
+      const ports = { local, remote };
+      await runProbes(requests, keys, ports, { existing: new Set() });
+      assert.equal(new Set(asked).size, Math.min(16, n), `${n} files`);
+      assert.equal(asked.length, Math.min(16, n));
+    }
+  });
+
   it("A15: an iCloud placeholder counts as present", async () => {
     const { local, remote } = setup();
     const keys = classify({

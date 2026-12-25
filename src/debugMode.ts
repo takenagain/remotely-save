@@ -1,10 +1,8 @@
 import type { Vault } from "obsidian";
 
-import {
-  DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX,
-} from "./baseTypes";
-import { readAllSyncPlanRecordTextsByVault } from "./localdb";
+import { DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX } from "./baseTypes";
 import type { InternalDBs } from "./localdb";
+import { syncPlanRecordTextsByVault } from "./localdb";
 import { mkdirpInVault } from "./misc";
 
 /**
@@ -36,33 +34,24 @@ export const exportVaultSyncPlansToFiles = async (
 ): Promise<string> => {
   console.info("exporting sync plans");
   await mkdirpInVault(folder, vault);
-  const records = await readAllSyncPlanRecordTextsByVault(db, vaultRandomID);
-  let md = "";
-  if (records.length === 0) {
-    md = "No sync plans history found";
-  } else {
-    if (howMany <= 0) {
-      md =
-        "Sync plans found:\n\n" +
-        records
-          .map(
-            (x) => "```json\n" + getSubsetOfSyncPlan(x, onlyChange) + "\n```\n"
-          )
-          .join("\n");
-    } else {
-      md =
-        "Sync plans found:\n\n" +
-        records
-          .map(
-            (x) => "```json\n" + getSubsetOfSyncPlan(x, onlyChange) + "\n```\n"
-          )
-          .slice(0, howMany)
-          .join("\n");
+  const filePath = `${folder}${DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX}${Date.now()}.md`;
+  let n = 0;
+  for await (const text of syncPlanRecordTextsByVault(db, vaultRandomID)) {
+    if (n === 0) {
+      await vault.adapter.write(filePath, "Sync plans found:\n");
+    }
+    await vault.adapter.append(
+      filePath,
+      `\n\`\`\`json\n${getSubsetOfSyncPlan(text, onlyChange)}\n\`\`\`\n`
+    );
+    n++;
+    if (n === howMany) {
+      break; // 0 or less means all of them
     }
   }
-  const ts = Date.now();
-  const filePath = `${folder}${DEFAULT_SYNC_PLANS_HISTORY_FILE_PREFIX}${ts}.md`;
-  await vault.adapter.write(filePath, md, { mtime: ts });
+  if (n === 0) {
+    await vault.adapter.write(filePath, "No sync plans history found");
+  }
   console.info("finish exporting sync plans");
   return filePath;
 };

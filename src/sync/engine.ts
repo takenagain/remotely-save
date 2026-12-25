@@ -6,14 +6,16 @@
 
 import { classify, isFirstSync } from "./classify";
 import {
+  BULK_ABSENCE_MIN,
+  CANCEL_GRACE_MS,
   REPEATED_SKIP_WARN_RUNS,
-  WATCHDOG_STALL_MS,
   requestTimeoutMs,
+  WATCHDOG_STALL_MS,
 } from "./constants";
 import { errorKind, errorMessage } from "./errors";
 import { executePlan, remotePart } from "./execute";
 import { identityHash } from "./identity";
-import { plan } from "./plan";
+import { judgeMissing, plan } from "./plan";
 import { runProbes, selectProbes } from "./probe";
 import { applySkipRules, compileIgnorePaths, isInvalidKey } from "./skip";
 import type {
@@ -33,13 +35,14 @@ import type {
   RunContext,
   RunSyncFn,
   RuntimeSkip,
-  SkipReason,
   SkippedEntry,
+  SkipReason,
   SyncCallbacks,
   SyncPhase,
   SyncPlan,
   SyncResult,
   SyncRunOptions,
+  SyncStep,
   SyncWarning,
   SyncWarningCode,
 } from "./types";
@@ -49,6 +52,8 @@ const running = new Set<string>();
 
 /** How often the watchdog looks at the run (A11). */
 const WATCHDOG_CHECK_MS = 10_000;
+/** A19: the device slept when two looks are further apart than this. */
+const SLEEP_GAP_MS = 120_000;
 
 const WARN_ON_SKIP: Partial<Record<SkipReason, SyncWarningCode>> = {
   case_conflict: "case_conflict",
@@ -97,16 +102,24 @@ export const runSync: RunSyncFn = async (
 
   // A11 watchdog: a run without progress for WATCHDOG_STALL_MS is abandoned. No new operation
   // starts after that, and the lock is released. An upload shows no progress before its end, so
-  // it gets the time of its request as well.
+  // it gets the time of its request as well. A19: a run that the user stops may finish the files
+  // in progress, and is abandoned when that takes longer than CANCEL_GRACE_MS.
   const internal = new AbortController();
   const outer = options.signal;
-  const onOuterAbort = () => internal.abort();
-  outer?.addEventListener?.("abort", onOuterAbort);
-  if (outer?.aborted) {
-    internal.abort();
-  }
-  let lastProgress = ports.clock.now();
-  let executing = false;
+  const phaseMs: NonNullable<SyncResult["phaseMs"]> = {};
+  let phase: SyncPhase = "preflight";
+  let phaseSinceMs = startedAtMs;
+  let howFar = "";
+  const enter = (p: SyncPhase) => {
+    const now = ports.clock.now();
+    if (phase !== "done") {
+      phaseMs[phase] = (phaseMs[phase] ?? 0) + now - phaseSinceMs;
+    }
+    phase = p;
+    phaseSinceMs = now;
+    howFar = "";
+  };
+  let lastProgress = startedAtMs;
   let abandoned = false;
   let patience = WATCHDOG_STALL_MS;
   const watchdog: Watchdog = {
@@ -119,39 +132,81 @@ export const runSync: RunSyncFn = async (
     isAbandoned: () => abandoned,
   };
   let timer: ReturnType<typeof setInterval> | undefined;
-  const stalled = new Promise<SyncResult>((resolve) => {
-    timer = setInterval(() => {
-      if (ports.clock.now() - lastProgress > patience) {
-        abandoned = true;
-        internal.abort();
-        resolve({
-          ...emptyResult(settings, startedAtMs),
-          status: executing ? "partial" : "aborted",
-          abortReason: "stalled",
-          abortDetail: `no progress for ${Math.floor(patience / 60000)} minutes`,
-          durationMs: ports.clock.now() - startedAtMs,
-        });
-      }
-    }, WATCHDOG_CHECK_MS);
-    (timer as { unref?: () => void }).unref?.();
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  let abandon: (reason: AbortReason, detail?: string) => void = () => {};
+  const abandonedRun = new Promise<SyncResult>((resolve) => {
+    abandon = (reason, detail) => {
+      abandoned = true;
+      internal.abort();
+      resolve({
+        ...emptyResult(settings, startedAtMs),
+        status: phase === "executing" ? "partial" : "aborted",
+        abortReason: reason,
+        abortDetail: detail,
+        durationMs: ports.clock.now() - startedAtMs,
+      });
+    };
   });
+  let lastLook = startedAtMs;
+  timer = setInterval(() => {
+    const now = ports.clock.now();
+    const gap = now - lastLook;
+    lastLook = now;
+    if (gap > SLEEP_GAP_MS || gap < 0) {
+      // the device slept, or somebody set the clock back
+      lastProgress = Math.min(now, lastProgress + gap);
+    }
+    if (now - lastProgress > patience) {
+      abandon(
+        "stalled",
+        `no progress for ${Math.floor(patience / 60000)} minutes, phase: ${phase}${howFar}`
+      );
+    }
+  }, WATCHDOG_CHECK_MS);
+  (timer as { unref?: () => void }).unref?.();
+  const onOuterAbort = () => {
+    internal.abort();
+    grace = setTimeout(() => abandon("cancelled"), CANCEL_GRACE_MS);
+  };
+  outer?.addEventListener?.("abort", onOuterAbort);
+  if (outer?.aborted) {
+    onOuterAbort();
+  }
+  // What an abandoned run still does is nobody's concern.
   const wrapped: SyncCallbacks = {
     onPhase: (p) => {
-      watchdog.touch();
-      if (p === "executing") {
-        executing = true;
+      if (!abandoned) {
+        watchdog.touch();
+        enter(p);
+        callbacks?.onPhase?.(p);
       }
-      callbacks?.onPhase?.(p);
+    },
+    onStep: (x) => {
+      if (!abandoned) {
+        watchdog.touch();
+        howFar =
+          x.phase === "listing"
+            ? `, ${x.local} local and ${x.remote} remote files`
+            : `, ${x.done} of ${x.total}`;
+        callbacks?.onStep?.(x);
+      }
     },
     onProgress: (p) => {
-      watchdog.touch();
-      callbacks?.onProgress?.(p);
+      if (!abandoned) {
+        watchdog.touch();
+        howFar = `, ${p.done} of ${p.total}`;
+        callbacks?.onProgress?.(p);
+      }
     },
-    onWarning: (w) => callbacks?.onWarning?.(w),
+    onWarning: (w) => {
+      if (!abandoned) {
+        callbacks?.onWarning?.(w);
+      }
+    },
   };
 
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       runLocked(
         ports,
         settings,
@@ -161,10 +216,13 @@ export const runSync: RunSyncFn = async (
         startedAtMs,
         watchdog
       ),
-      stalled,
+      abandonedRun,
     ]);
+    enter("done");
+    return { ...result, phaseMs: { ...phaseMs } };
   } finally {
     clearInterval(timer);
+    clearTimeout(grace);
     outer?.removeEventListener?.("abort", onOuterAbort);
     running.delete(ctx.vaultId);
   }
@@ -200,6 +258,13 @@ const runLocked = async (
   const phase = (p: SyncPhase) => {
     try {
       callbacks.onPhase?.(p);
+    } catch (e) {
+      // fire-and-forget
+    }
+  };
+  const step = (x: SyncStep) => {
+    try {
+      callbacks.onStep?.(x);
     } catch (e) {
       // fire-and-forget
     }
@@ -315,12 +380,20 @@ const runLocked = async (
   phase("listing");
   let localListing: LocalListing;
   let remoteListing: RemoteListing;
+  const found = { local: 0, remote: 0 };
+  const count = (side: "local" | "remote") => (files: number) => {
+    found[side] = files;
+    step({ phase: "listing", ...found });
+  };
   try {
     [localListing, remoteListing] = await Promise.all([
-      local.list(),
-      remote.list(signal),
+      local.list(count("local")),
+      remote.list(signal, count("remote")),
     ]);
   } catch (e) {
+    if (signal?.aborted) {
+      return abort("cancelled");
+    }
     return abort(
       errorKind(e) === "crypto" ? "decrypt_failed" : "listing_failed",
       errorMessage(e)
@@ -410,15 +483,49 @@ const runLocked = async (
     });
   }
   const keys = classify(filtered);
-  const requests = selectProbes(keys, mode, result.firstSync, conflictAction);
+  const missingInput = {
+    keys,
+    skipped: filtered.skipped,
+    baseRecordCount: base.length,
+    approvedMissing,
+  };
+  // A19: when most files are gone from one side, the run stops and asks. It does so before it
+  // looks for each of them, which takes a request per file.
+  const asks = judgeMissing(missingInput).abort !== undefined;
+  const requests = selectProbes(
+    keys,
+    mode,
+    result.firstSync,
+    conflictAction
+  ).filter((x) => x.equality || !asks);
 
   // Probes. A7: a real run adopts every key proven equal at once.
   phase("probing");
   const adoptedKeys = new Set<string>();
+  // A19: many files gone from the bucket are confirmed with one more listing.
+  const gone = requests.filter((x) => x.confirmRemoteAbsent).map((x) => x.key);
+  let existing: Set<string> | undefined;
+  if (gone.length > BULK_ABSENCE_MIN && remote.findExisting !== undefined) {
+    const total = remoteListing.files.length;
+    try {
+      existing = await remote.findExisting(gone, {
+        signal,
+        onProgress: (n) =>
+          step({ phase: "probing", done: Math.min(n, total), total }),
+      });
+    } catch (e) {
+      return signal?.aborted
+        ? abort("cancelled")
+        : abort("listing_failed", errorMessage(e));
+    }
+  }
   const probes = await runProbes(requests, keys, ports, {
     signal,
     transferByteBudget: options.transferByteBudget,
     onActivity: watchdog.touch,
+    onProbed: (done) =>
+      step({ phase: "probing", done, total: requests.length }),
+    existing,
     adopt: real
       ? async (s, r) => {
           await history.apply(ctx.vaultId, [
@@ -451,11 +558,8 @@ const runLocked = async (
     protectModifyPercentage: settings.protectModifyPercentage,
     allowGuardOverride,
     approvedChanges: options.approvedChanges,
-    approvedMissing,
-    keys,
+    ...missingInput,
     probes,
-    skipped: filtered.skipped,
-    baseRecordCount: base.length,
   });
   result.guard = thePlan.guard;
   result.missing = thePlan.missing;

@@ -13,13 +13,13 @@
  */
 
 import {
+  type _Object,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   type ListObjectsV2CommandInput,
   PutObjectCommand,
-  type _Object,
 } from "@aws-sdk/client-s3";
 import { add, decryptedSize } from "@fyears/rclone-crypt";
 import * as mime from "mime-types";
@@ -196,6 +196,9 @@ const bodyToArrayBuffer = async (body: unknown): Promise<ArrayBuffer> => {
       : buffer.slice(byteOffset, byteOffset + byteLength)
   ) as ArrayBuffer;
 };
+
+type ListedObject = _Object &
+  Required<Pick<_Object, "Key" | "Size" | "LastModified">>;
 
 export class S3RemoteStore implements RemoteStore {
   readonly kind = "s3";
@@ -402,14 +405,11 @@ export class S3RemoteStore implements RemoteStore {
     );
   }
 
-  async list(signal?: AbortSignal): Promise<RemoteListing> {
-    const listing: RemoteListing = {
-      files: [],
-      folderMarkers: [],
-      skippedRaw: [],
-      duplicates: [],
-    };
-    const objects: _Object[] = [];
+  /**
+   * All objects under the prefix, page by page. An answer that is incomplete or no bucket list
+   * is an error: it must not look like missing files.
+   */
+  private async *pages(signal?: AbortSignal): AsyncGenerator<ListedObject[]> {
     const input: ListObjectsV2CommandInput = { Bucket: this.bucket };
     if (this.prefix !== "") {
       input.Prefix = this.prefix;
@@ -452,9 +452,9 @@ export class S3RemoteStore implements RemoteStore {
         // An empty answer or some other page (a network login) must not look like an empty bucket.
         throw new SyncError("listing", "the answer is not a bucket list");
       }
-      objects.push(...(rsp.Contents ?? []));
+      yield (rsp.Contents ?? []).map((o: _Object) => this.checkListed(o));
       if (!rsp.IsTruncated) {
-        break;
+        return;
       }
       if (
         rsp.NextContinuationToken === undefined ||
@@ -467,6 +467,43 @@ export class S3RemoteStore implements RemoteStore {
       }
       input.ContinuationToken = rsp.NextContinuationToken;
     }
+  }
+
+  private checkListed(o: _Object): ListedObject {
+    if (
+      o.Key === undefined ||
+      o.Size === undefined ||
+      o.LastModified === undefined
+    ) {
+      throw new SyncError(
+        "listing",
+        `listed object without key, size or last-modified time: ${JSON.stringify(o)}`
+      );
+    }
+    if (!o.Key.startsWith(this.prefix)) {
+      throw new SyncError(
+        "listing",
+        `listed object ${o.Key} is outside the prefix ${this.prefix}`
+      );
+    }
+    return o as ListedObject;
+  }
+
+  async list(
+    signal?: AbortSignal,
+    onProgress?: (files: number) => void
+  ): Promise<RemoteListing> {
+    const listing: RemoteListing = {
+      files: [],
+      folderMarkers: [],
+      skippedRaw: [],
+      duplicates: [],
+    };
+    const objects: ListedObject[] = [];
+    for await (const page of this.pages(signal)) {
+      objects.push(...page);
+      onProgress?.(objects.length);
+    }
 
     interface Raw {
       raw: string;
@@ -476,22 +513,6 @@ export class S3RemoteStore implements RemoteStore {
     }
     const raws: Raw[] = [];
     for (const o of objects) {
-      if (
-        o.Key === undefined ||
-        o.Size === undefined ||
-        o.LastModified === undefined
-      ) {
-        throw new SyncError(
-          "listing",
-          `listed object without key, size or last-modified time: ${JSON.stringify(o)}`
-        );
-      }
-      if (!o.Key.startsWith(this.prefix)) {
-        throw new SyncError(
-          "listing",
-          `listed object ${o.Key} is outside the prefix ${this.prefix}`
-        );
-      }
       const raw = o.Key.slice(this.prefix.length);
       if (raw === "") {
         continue; // the prefix itself, created by some tools as a folder marker
@@ -519,6 +540,7 @@ export class S3RemoteStore implements RemoteStore {
       }
     });
     await runPool(todo, NAME_DECRYPT_CONCURRENCY, async (i) => {
+      onProgress?.(objects.length);
       const raw = raws[i].raw;
       let name: string | undefined;
       try {
@@ -581,6 +603,29 @@ export class S3RemoteStore implements RemoteStore {
       listing.duplicates.push({ key, rawKeys });
     }
     return listing;
+  }
+
+  async findExisting(
+    keys: string[],
+    opts: { signal?: AbortSignal; onProgress?: (files: number) => void } = {}
+  ): Promise<Set<string>> {
+    const wanted = new Map<string, string>();
+    await runPool(keys, NAME_DECRYPT_CONCURRENCY, async (key) => {
+      wanted.set(await this.rawKeyOf(key), key);
+    });
+    const found = new Set<string>();
+    let files = 0;
+    for await (const page of this.pages(opts.signal)) {
+      for (const o of page) {
+        const key = wanted.get(o.Key.slice(this.prefix.length));
+        if (key !== undefined) {
+          found.add(key);
+        }
+      }
+      files += page.length;
+      opts.onProgress?.(files);
+    }
+    return found;
   }
 
   /** The If-Match value for a token: the listed ETag when it matches, else the quoted token. */

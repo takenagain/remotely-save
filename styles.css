@@ -34,6 +34,15 @@
   flex-shrink: 0;
 }
 
+.remotely-save-progress {
+  width: 100%;
+}
+
+/* A line of its own, also while there is no file: the buttons below must not jump. */
+.remotely-save-progress-file {
+  min-height: 2lh;
+}
+
 /* Title row: stays in view while the settings scroll. The tab itself is what scrolls, and its own
    padding at the top would push the row down: the row has that padding instead. */
 

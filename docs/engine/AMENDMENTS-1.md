@@ -181,6 +181,33 @@ lets old remote versions win over local edits. So:
   names this cause.
 - The empty-side abort (S3.3) stays without bypass.
 
+## A19. A sync that the user can follow and stop
+After a move of 14,000 files, a tablet sent one HEAD request per missing file before it asked the
+question of A18, and once more after the answer. It showed no number meanwhile, an automatic run did
+the same in silence, and a manual start only met "already running". So:
+
+- **The question comes first.** The stops of A5 and S3.3 need only the listings. `judgeMissing()`
+  evaluates them before the probes. When the run stops there, it does not confirm any absence (4.5):
+  nothing is deleted. The equality probes still run, so that the dialog shows the right plan.
+- **Many absences are confirmed with one listing.** With more than `BULK_ABSENCE_MIN = 200` keys to
+  confirm in the bucket, `RemoteStore.findExisting()` lists the bucket a second time. A key that it
+  finds stops the run with `remote_listing_inconsistent`, as a HEAD would. A cached or otherwise
+  wrong answer could be wrong twice, so `ABSENCE_SAMPLE = 16` of the keys, spread over all of them,
+  are still asked for with a HEAD request. A second listing that fails stops the run with
+  `listing_failed` before any change. A store without `findExisting` gets a HEAD request per key.
+  What is left: a file that two listings miss and the sample does not hit goes to the trash of the
+  device. The next listing that shows it brings it back, because its base record is gone.
+- **Steps.** `onStep` tells how many files the listings have found, and how many probes are done.
+  Each step counts as progress for the watchdog (A11).
+- **Stop.** After `signal` aborts, no operation starts. Those in progress finish, except a large
+  download, which ends between two parts. A run that takes longer than `CANCEL_GRACE_MS = 10 s` for
+  that is abandoned as in A11, so the lock is free. The result is `cancelled`. Folders that the run
+  has emptied are still removed.
+- **Sleep.** A tablet pauses the app when its screen goes off. When two looks of the watchdog are more
+  than 2 minutes apart, that time does not count as time without progress.
+- The result has `phaseMs`, the time per phase, and `abortDetail` of a stalled run names the phase and
+  how far it was.
+
 ## Not adopted
 - [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not
   empty on its own, so a slow loss stays recoverable. Revisit if deletion to the system trash

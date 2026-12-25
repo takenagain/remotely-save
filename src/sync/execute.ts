@@ -219,7 +219,8 @@ export const executePlan = async (
       const { content, meta } = await openRemote(
         remote,
         item.expectRemote!,
-        onPart
+        onPart,
+        opts.signal
       );
       if (!(Symbol.asyncIterator in content)) {
         return {
@@ -421,6 +422,8 @@ export const executePlan = async (
               action: item.action,
               reason: e.reason,
             });
+          } else if (errorKind(e) === "cancelled" && shouldStop()) {
+            return; // not done, and no failure either
           } else {
             failed(item, e);
           }
@@ -492,11 +495,11 @@ export const executePlan = async (
     const stop = new Set(["", `${opts.configDir}/`]);
     const removed = new Set<string>();
     const depth = (k: string) => k.split("/").length;
-    const keys = [...deletedLocally].sort(
-      (a, b) => depth(b) - depth(a) || (a < b ? -1 : a > b ? 1 : 0)
-    );
-    for (const key of keys) {
-      let folder = parentFolder(key);
+    const folders = [...new Set(deletedLocally.map(parentFolder))]
+      .filter((k) => k !== undefined)
+      .sort((a, b) => depth(b) - depth(a) || (a < b ? -1 : a > b ? 1 : 0));
+    for (const start of folders) {
+      let folder: string | undefined = start;
       while (folder !== undefined && !stop.has(folder)) {
         if (!removed.has(folder)) {
           let ok = false;

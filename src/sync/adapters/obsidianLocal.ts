@@ -141,7 +141,8 @@ export class ObsidianLocalStore implements LocalStore {
    * Any error aborts the walk. `stats` collects what the folders tell about their files.
    */
   private async walk(
-    stats?: Map<string, FileStat>
+    stats?: Map<string, FileStat>,
+    onProgress?: (files: number) => void
   ): Promise<{ files: string[]; folders: string[] }> {
     const files: string[] = [];
     const folders: string[] = [];
@@ -164,6 +165,7 @@ export class ObsidianLocalStore implements LocalStore {
           folders.push(key);
           next.push(key);
         }
+        onProgress?.(files.length);
       });
       level = next;
     }
@@ -227,10 +229,11 @@ export class ObsidianLocalStore implements LocalStore {
     return (await this.walk()).files.sort();
   }
 
-  async list(): Promise<LocalListing> {
+  async list(onProgress?: (files: number) => void): Promise<LocalListing> {
     const stats = new Map<string, FileStat>();
     const { files, folders } = await this.walk(
-      this.opts.mobile ? stats : undefined
+      this.opts.mobile ? stats : undefined,
+      onProgress
     );
     await this.checkFolderStats(stats);
     for (const f of folders) {
@@ -241,6 +244,7 @@ export class ObsidianLocalStore implements LocalStore {
     const cutoff = Date.now() - TEMP_FILE_MAX_AGE_MS;
     const listed: LocalFile[] = [];
     await runPool(files, STAT_CONCURRENCY, async (key) => {
+      onProgress?.(files.length);
       let s: FileStat | undefined = stats.get(key);
       if (s === undefined) {
         const asked = await this.adapter.stat(key);
