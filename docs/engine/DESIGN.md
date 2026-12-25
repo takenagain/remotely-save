@@ -774,7 +774,8 @@ files are Apache-2.0.
   `adapter.trashLocal(key)` when it returns false (mobile). `obsidian` uses
   `adapter.trashLocal(key)`.
 - `removeFolderIfEmpty(folder)`: `adapter.list(folder)`. If there are no files and no folders,
-  `adapter.rmdir(folder, false)` and return true.
+  `adapter.rmdir(folder, true)` and return true. With `false`, Obsidian on a computer fails for every
+  folder.
 
 ## 13. History store and upgrade path
 

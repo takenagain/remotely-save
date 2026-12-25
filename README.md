@@ -46,7 +46,8 @@ Apache License 2.0 as the open source part of upstream.
 ### Which one should you use?
 
 Use [upstream](https://github.com/remotely-save/remotely-save) if you need Dropbox, OneDrive, Google
-Drive, WebDAV or another service, or automatic merging of conflicts. Use this fork if you have S3
+Drive, WebDAV or another service, or automatic merging of notes that
+changed on both sides. Use this fork if you have S3
 storage and want something small that you can read, change and share without restrictions.
 
 Both plugins have the id `remotely-save`, so a vault can only have one of them installed.
@@ -106,6 +107,17 @@ which ones.
 - **Conflicts** (both sides changed): the newer file wins (or the larger one, if configured); the
   losing local version goes to the trash, and a losing bucket version is copied to the local
   trash before it is overwritten.
+- **Settings of Obsidian and BRAT are merged** when two devices changed them: `app.json`,
+  `appearance.json`, `core-plugins.json`, `community-plugins.json`, `hotkeys.json` and the settings
+  of BRAT. A plugin that you add on one device stays, although you changed a switch on another.
+  BRAT works with the new list at once when it is running. Plugins that came with the sync, or were
+  turned on or off elsewhere, start or stop with the next start of Obsidian.
+- **Plugins from BRAT are updated by BRAT**, not by the sync. The sync copies the program files of a
+  plugin in BRAT's list to a device that does not have them yet, and removes them with the plugin,
+  but it never replaces one version by another. The settings of these plugins sync as usual. This
+  needs a repository with the same name as the plugin's folder. For automatic updates, turn on
+  "Auto-update plugins at startup" in BRAT. To remove such a plugin, delete it from BRAT's list too:
+  BRAT installs a listed plugin again when its files are missing.
 - **Safety stops**: a mass-change guard (default 10%) stops a sync that would overwrite or delete
   too many files; a manual sync then offers to run once anyway. A sync also stops when most of the
   files it synced before are gone from one side. That can be a wrong vault or bucket, or a large

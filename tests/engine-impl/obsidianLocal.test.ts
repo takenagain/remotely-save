@@ -101,8 +101,11 @@ class FakeAdapter {
     await this.rename(path, to);
   }
 
+  /** Like Obsidian on a computer: without `recursive` it fails, even for an empty folder. */
   async rmdir(path: string, recursive: boolean) {
-    assert.equal(recursive, true);
+    if (!recursive) {
+      throw new Error("Path is a directory: rm returned EISDIR");
+    }
     if (!this.folders.has(path)) {
       throw new Error(`ENOENT: ${path}`);
     }
@@ -266,6 +269,21 @@ describe("Engine impl: Obsidian local store", () => {
 
   const content = (text: string) =>
     new TextEncoder().encode(text).buffer as ArrayBuffer;
+
+  it("removes a folder only when nothing is in it", async () => {
+    const a = vault();
+    await a.mkdir("notes/empty");
+    await a.mkdir("outer/inner");
+    await a.mkdir("outer");
+    const store = makeStore(a);
+    const files = a.files.size;
+    for (const folder of ["notes/", "notes/deep/", "outer/", "gone/"]) {
+      assert.equal(await store.removeFolderIfEmpty(folder), false, folder);
+    }
+    assert.equal(await store.removeFolderIfEmpty("notes/empty/"), true);
+    assert.equal(a.folders.has("notes/empty"), false);
+    assert.equal(a.files.size, files);
+  });
 
   it("looks for a folder once, however many files go into it", async () => {
     const a = new FakeAdapter();

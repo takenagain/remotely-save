@@ -147,6 +147,12 @@ export interface RunContext {
   /** manifest.id of this plugin, for example "remotely-save". */
   pluginId: string;
   trigger: SyncTrigger;
+  /**
+   * AMENDMENTS-1 A20: keys of files that something else keeps up to date, on every device by
+   * itself. They are copied to where they are missing and deleted with the others, but one
+   * version never replaces another.
+   */
+  updatedElsewhere?: string[];
 }
 
 export interface SyncRunOptions {
@@ -234,6 +240,8 @@ export interface BaseRecord {
   };
   syncedAtMs: number;
   via: "upload" | "download" | "adopt";
+  /** AMENDMENTS-1 A20: the content, of a file that is merged, as far as it is known. */
+  text?: string;
 }
 
 export type BaseChange =
@@ -554,6 +562,11 @@ export interface KeyState {
   base?: BaseRecord;
   localState: SideState;
   remoteState: SideState;
+  /**
+   * AMENDMENTS-1 A20. "merge": the changes of both sides go into one file. "presence": only
+   * whether the file is there counts, not what it holds.
+   */
+  treat?: "merge" | "presence";
 }
 
 export type EqualBy = "quick_last_modified" | "quick_client_mtime" | "bytes";
@@ -641,7 +654,14 @@ export type ExecGroup = "G0" | "G1" | "G2" | "G3" | "G4";
 export interface ConflictInfo {
   key: string;
   winner: "local" | "remote";
-  rule: "newer" | "larger" | "tie_remote" | "first_sync_remote" | "source_wins";
+  /** "merged" (A20): both changes are kept, and the winner decides where they contradict. */
+  rule:
+    | "newer"
+    | "larger"
+    | "tie_remote"
+    | "first_sync_remote"
+    | "source_wins"
+    | "merged";
   localMtimeMs: number;
   remoteMtimeMs: number;
   localSize: number;
@@ -665,6 +685,8 @@ export interface PlanItem {
   expectRemote: RemoteFile | null;
   equalBy?: EqualBy;
   conflict?: ConflictInfo;
+  /** A20: merge both versions first. The action is what happens when that is not possible. */
+  merge?: true;
 }
 
 export interface GuardEvaluation {

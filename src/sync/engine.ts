@@ -4,7 +4,7 @@
  * finalisation. Never throws.
  */
 
-import { classify, isFirstSync } from "./classify";
+import { classify, isFirstSync, setTreatment } from "./classify";
 import {
   BULK_ABSENCE_MIN,
   CANCEL_GRACE_MS,
@@ -13,7 +13,7 @@ import {
   WATCHDOG_STALL_MS,
 } from "./constants";
 import { errorKind, errorMessage } from "./errors";
-import { executePlan, remotePart } from "./execute";
+import { executePlan, remotePart, sameLocal } from "./execute";
 import { identityHash } from "./identity";
 import { judgeMissing, plan } from "./plan";
 import { runProbes, selectProbes } from "./probe";
@@ -25,6 +25,7 @@ import type {
   EnginePorts,
   EngineSettings,
   HistoryMeta,
+  LocalFile,
   LocalListing,
   OpFailure,
   PlanAction,
@@ -483,6 +484,27 @@ const runLocked = async (
     });
   }
   const keys = classify(filtered);
+  setTreatment(keys, ctx.configDir, ctx.updatedElsewhere ?? []);
+  // A20: what the merged files held at their last sync. A record from before this rule has no
+  // text; an unchanged file still tells it.
+  const baseTexts = new Map<string, string>();
+  for (const s of keys) {
+    if (s.treat !== "merge" || s.base === undefined) {
+      continue;
+    }
+    let text = s.base.text;
+    if (text === undefined && real && s.localState === "unchanged") {
+      text = await readListed(local, s.local!);
+      if (text !== undefined) {
+        await history.apply(ctx.vaultId, [
+          { kind: "upsert", record: { ...s.base, text } },
+        ]);
+      }
+    }
+    if (text !== undefined) {
+      baseTexts.set(s.key, text);
+    }
+  }
   const missingInput = {
     keys,
     skipped: filtered.skipped,
@@ -528,6 +550,8 @@ const runLocked = async (
     existing,
     adopt: real
       ? async (s, r) => {
+          const text =
+            s.treat === "merge" ? await readListed(local, s.local!) : undefined;
           await history.apply(ctx.vaultId, [
             {
               kind: "upsert",
@@ -541,6 +565,7 @@ const runLocked = async (
                 ),
                 syncedAtMs: clock.now(),
                 via: "adopt",
+                ...(text === undefined ? {} : { text }),
               },
             },
           ]);
@@ -656,6 +681,7 @@ const runLocked = async (
     conditionalWrites: caps.conditionalWrites,
     prunedKeys,
     adoptedKeys,
+    baseTexts,
     signal,
     callbacks,
     onActivity: watchdog.touch,
@@ -753,6 +779,21 @@ const runLocked = async (
     result.status = "partial";
   }
   return finish();
+};
+
+/** The text of a local file, when it is still the one that the listing showed. */
+const readListed = async (
+  local: EnginePorts["local"],
+  listed: LocalFile
+): Promise<string | undefined> => {
+  try {
+    const bytes = await local.read(listed.key);
+    return sameLocal(await local.stat(listed.key), listed)
+      ? new TextDecoder().decode(bytes)
+      : undefined;
+  } catch (e) {
+    return undefined;
+  }
 };
 
 const emitSkipWarnings = (

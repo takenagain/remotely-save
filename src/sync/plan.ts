@@ -6,7 +6,7 @@
  * first-sync behaviour; rows B1 to B10 always use the normal-mode column of the tables.
  */
 
-import { rowOf } from "./classify";
+import { needsEquality, rowOf } from "./classify";
 import {
   GUARD_MIN_COUNT,
   MAX_PROBE_FAILURES,
@@ -155,7 +155,13 @@ const decide = (
   probe: ProbeResult | undefined
 ): Decision => {
   const both = row === "N3" || row === "B4";
-  if (both && eq) {
+  if (
+    (both && eq) ||
+    (s.treat === "presence" &&
+      row !== "B1" &&
+      s.local !== undefined &&
+      s.remote !== undefined)
+  ) {
     return { action: "adopt" };
   }
   if (mode === "bidirectional") {
@@ -168,6 +174,9 @@ const decide = (
     }
     if (both) {
       const conflict = resolveConflict(s, probe, conflictAction);
+      if (s.treat === "merge") {
+        conflict.rule = "merged";
+      }
       return {
         action:
           conflict.winner === "local"
@@ -344,7 +353,6 @@ export const plan: PlanFn = (input) => {
   for (const s of keys) {
     const probe: ProbeResult | undefined = input.probes[s.key];
     const baseRow = rowOf(s);
-    const both = baseRow === "N3" || baseRow === "B4";
     let decision: Decision;
     let eq: boolean | undefined;
     if (probe?.error !== undefined) {
@@ -352,7 +360,7 @@ export const plan: PlanFn = (input) => {
       decision = skip("probe_failed");
     } else if (probe?.remoteChanged) {
       decision = skip("remote_changed_during_sync");
-    } else if (both && probe?.equal === undefined) {
+    } else if (needsEquality(s) && probe?.equal === undefined) {
       // an equality probe is required for this row but did not run
       decision = skip("probe_failed");
     } else {
@@ -362,7 +370,7 @@ export const plan: PlanFn = (input) => {
       if (probe?.remotePresent) {
         remoteInconsistent = true;
       }
-      eq = both ? probe!.equal : undefined;
+      eq = needsEquality(s) ? probe!.equal : undefined;
       decision = decide(
         baseRow,
         eq,
@@ -407,6 +415,9 @@ export const plan: PlanFn = (input) => {
     }
     if (decision.conflict !== undefined) {
       item.conflict = decision.conflict;
+      if (decision.conflict.rule === "merged") {
+        item.merge = true;
+      }
     }
     items.push(item);
   }

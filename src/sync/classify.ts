@@ -2,6 +2,7 @@
  * Change detection against the base record (DESIGN.md sections 4.1 to 4.3). Pure.
  */
 
+import { isMergedFile } from "./merge";
 import type {
   BaseRecord,
   ClassifyFn,
@@ -81,6 +82,9 @@ export const rowOf = (s: KeyState): DecisionRow => {
 
 /** Rows whose action depends on the equality probe. */
 export const needsEquality = (s: KeyState): boolean => {
+  if (s.treat === "presence") {
+    return false;
+  }
   const r = rowOf(s);
   return r === "N3" || r === "B4";
 };
@@ -100,6 +104,30 @@ export const isFirstSync = (
   currentHash: string
 ): boolean =>
   meta === null || meta === undefined || meta.identityHash !== currentHash;
+
+/**
+ * AMENDMENTS-1 A20. A "presence" file that is gone from one side is deleted, whatever the other
+ * side holds: its new content came from somewhere else and is no reason to keep it.
+ */
+export const setTreatment = (
+  keys: KeyState[],
+  configDir: string,
+  updatedElsewhere: string[]
+) => {
+  const presence = new Set(updatedElsewhere);
+  const settle = (x: SideState) => (x === "changed" ? "unchanged" : x);
+  for (const s of keys) {
+    if (presence.has(s.key)) {
+      s.treat = "presence";
+      if (s.local === undefined || s.remote === undefined) {
+        s.localState = settle(s.localState);
+        s.remoteState = settle(s.remoteState);
+      }
+    } else if (isMergedFile(s.key, configDir)) {
+      s.treat = "merge";
+    }
+  }
+};
 
 export const classify: ClassifyFn = (filtered) => {
   const states = new Map<string, KeyState>();

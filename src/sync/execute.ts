@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import { comesInParts, openRemote } from "./content";
 import { errorKind, errorMessage } from "./errors";
+import { isMergedFile, mergeSettings } from "./merge";
 import { fileName } from "./names";
 import { BytePool, runPool } from "./pool";
 import { bytesEqual } from "./probe";
@@ -46,6 +47,8 @@ export interface ExecuteOptions {
   prunedKeys: string[];
   /** A7: keys already adopted during the probes. */
   adoptedKeys?: Set<string>;
+  /** A20: what the merged files held at their last sync, as far as it is known. */
+  baseTexts?: ReadonlyMap<string, string>;
   signal?: AbortSignal;
   callbacks?: SyncCallbacks;
   /** Called whenever an operation or a part of a large file finishes (watchdog progress). */
@@ -66,7 +69,10 @@ class RuntimeSkipSignal {
   constructor(readonly reason: RuntimeSkipReason) {}
 }
 
-const sameLocal = (s: LocalStatResult | null, expect: LocalFile | null) => {
+export const sameLocal = (
+  s: LocalStatResult | null,
+  expect: LocalFile | null
+) => {
   if (expect === null) {
     return s === null;
   }
@@ -187,7 +193,8 @@ export const executePlan = async (
     key: string,
     file: { size: number; mtimeMs: number },
     remotePart: BaseRecord["remote"],
-    via: BaseRecord["via"]
+    via: BaseRecord["via"],
+    text?: string
   ): BaseRecord => ({
     key,
     identityHash: opts.identityHash,
@@ -195,7 +202,13 @@ export const executePlan = async (
     remote: remotePart,
     syncedAtMs: clock.now(),
     via,
+    ...(text === undefined ? {} : { text }),
   });
+  /** A20: the content to remember, of a file that is merged. */
+  const textToKeep = (key: string, bytes: ArrayBuffer | undefined) =>
+    bytes !== undefined && isMergedFile(key, opts.configDir)
+      ? new TextDecoder().decode(bytes)
+      : undefined;
   const upsert = (r: BaseRecord) =>
     history.apply(opts.vaultId, [{ kind: "upsert", record: r }]);
   const remove = (key: string) =>
@@ -259,6 +272,7 @@ export const executePlan = async (
     if (!sameLocal(await local.stat(key), item.expectLocal)) {
       throw new RuntimeSkipSignal("local_changed_during_sync");
     }
+    const text = textToKeep(key, bytes);
     const file = (s1 as { kind: "file"; file: LocalFile }).file;
     const expect =
       item.expectRemote === null
@@ -299,7 +313,8 @@ export const executePlan = async (
         key,
         file,
         remotePart(meta, meta.clientMtimeMs ?? file.mtimeMs),
-        "upload"
+        "upload",
+        text
       )
     );
   };
@@ -355,9 +370,57 @@ export const executePlan = async (
         key,
         after,
         remotePart(read.meta, read.meta.clientMtimeMs),
-        "download"
+        "download",
+        textToKeep(key, read.bytes)
       )
     );
+  };
+
+  /**
+   * A20: puts the changes of both sides into one file, here first and then in the bucket. When the
+   * upload does not happen, the next run finds two changed files again and merges them. False when
+   * one of the files is not JSON: nothing was done.
+   */
+  const mergeBoth = async (item: PlanItem): Promise<boolean> => {
+    const key = item.key;
+    const { bytes } = await readRemote(item);
+    const mine = new TextDecoder().decode(await local.read(key));
+    if (!sameLocal(await local.stat(key), item.expectLocal)) {
+      throw new RuntimeSkipSignal("local_changed_during_sync");
+    }
+    const merged =
+      bytes === undefined
+        ? undefined
+        : mergeSettings(
+            opts.baseTexts?.get(key),
+            mine,
+            new TextDecoder().decode(bytes),
+            item.conflict!.winner
+          );
+    if (merged === undefined) {
+      return false;
+    }
+    let after = item.expectLocal!;
+    if (merged !== mine) {
+      try {
+        after = await local.write(
+          key,
+          new TextEncoder().encode(merged).buffer as ArrayBuffer,
+          {
+            mtimeMs: clock.now(),
+            expect: item.expectLocal,
+            trashExisting: true,
+          }
+        );
+      } catch (e) {
+        if (errorKind(e) === "precondition") {
+          throw new RuntimeSkipSignal("local_changed_during_sync");
+        }
+        throw e;
+      }
+    }
+    await upload({ ...item, action: "upload_overwrite", expectLocal: after });
+    return true;
   };
 
   const deleteRemote = async (item: PlanItem) => {
@@ -410,7 +473,9 @@ export const executePlan = async (
           return;
         }
         try {
-          await OPS[item.action]!(item);
+          if (!(item.merge && (await mergeBoth(item)))) {
+            await OPS[item.action]!(item);
+          }
           succeeded(item);
           if (item.action === "delete_local") {
             deletedLocally.push(item.key);

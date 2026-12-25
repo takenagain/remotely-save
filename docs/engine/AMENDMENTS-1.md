@@ -208,6 +208,41 @@ the same in silence, and a manual start only met "already running". So:
 - The result has `phaseMs`, the time per phase, and `abortDetail` of a stalled run names the phase and
   how far it was.
 
+## A20. Settings files that are merged, and files that something else updates
+Two devices each had a list of plugins in BRAT. On one of them a switch was changed, which writes the
+whole settings file with a new date. The rule "the newer file wins" then replaced the longer list of
+the other device, on both sides. Obsidian does the same with its list of enabled plugins. So:
+
+- **Merge.** In row B5 of the bidirectional mode, `app.json`, `appearance.json`,
+  `community-plugins.json`, `core-plugins.json`, `hotkeys.json` and the settings of BRAT
+  (`plugins/obsidian42-brat/data.json`), all in the config folder, are merged (`merge.ts`). Objects
+  merge key by key, lists of texts as sets, and lists of objects with a `repo` by that name. Every
+  other list is one value. What only one side changed since the last sync is taken from that side.
+  Where both changed one value, the side that wins the conflict decides (section 7). A value that one side
+  removed and the other changed stays.
+- **The last synced version.** The base record of these files holds their text. Records of older
+  versions of the plugin have none; a real run adds it as long as the local file is unchanged.
+  Without it, nothing counts as removed: a list becomes the union of both sides.
+- **Order.** The merged file is written locally (A1; the old version goes to the trash) and then
+  uploaded with the listed token (A2; the bucket's version goes to the trash too). When the upload
+  does not happen, both sides are still changed, and the next run merges again. The plan has the
+  action of the winner, the flag `merge` and the conflict rule `merged`. When one version is not
+  JSON, that action runs as before.
+- **One-way modes and rows N3 and N4** do not merge.
+- **`updatedElsewhere`.** The run context can name files that something else keeps up to date on each
+  device. The plugin names the program files of the plugins in BRAT's list. When such a file is on
+  both sides, it is adopted without a look at the content. When it is new on one side, it is
+  copied. When it is gone from one side, it is deleted on the other, also when it was changed there
+  (rows B7 and B9 become B6 and B8). This holds in every mode: a one-way sync would otherwise undo
+  each update.
+  A bucket can so hold an old version for a long time: a new device gets it first, and then BRAT
+  updates it.
+- **After a sync** the plugin adds what has changed on the disk to the list of enabled plugins and to
+  the settings of BRAT that are in memory. Both read their files only when they start, and would
+  otherwise write the old lists back with the next change. It changes nothing else in them, because a
+  plugin that was turned on a moment ago is not on the disk yet. A plugin that came with the sync, or
+  was turned on or off elsewhere, starts or stops with the next start of Obsidian.
+
 ## Not adopted
 - [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not
   empty on its own, so a slow loss stays recoverable. Revisit if deletion to the system trash

@@ -42,6 +42,11 @@ import {
 import { changeMobileStatusBar } from "./misc";
 import { keepScreenOn, shareFile } from "./mobile";
 import {
+  applyPluginLists,
+  bratProgramFiles,
+  readPluginLists,
+} from "./pluginLists";
+import {
   assertS3KeySet,
   getSecretStore,
   migrateSecrets,
@@ -242,6 +247,7 @@ export default class RemotelySavePlugin extends Plugin {
     let hideProgress: (() => void) | undefined;
     let letScreenSleep: (() => void) | undefined;
     const configDir = this.app.vault.configDir;
+    const listsBefore = await readPluginLists(this.app);
 
     let remote: S3RemoteStore | undefined;
     let result: SyncResult | undefined;
@@ -280,6 +286,7 @@ export default class RemotelySavePlugin extends Plugin {
           configDir,
           pluginId: this.manifest.id,
           trigger: triggerSource,
+          updatedElsewhere: await bratProgramFiles(this.app),
         },
         {
           dryRun: triggerSource === "dry",
@@ -350,6 +357,14 @@ export default class RemotelySavePlugin extends Plugin {
       }
     }
 
+    // also after a sync that stopped halfway
+    if (this.settings.syncConfigDir) {
+      try {
+        await applyPluginLists(this.app, listsBefore);
+      } catch (e) {
+        console.error(e);
+      }
+    }
     await this.reportSyncResult(triggerSource, result, notice);
     this.syncEvent?.trigger("SYNC_DONE");
   }
@@ -513,7 +528,8 @@ export default class RemotelySavePlugin extends Plugin {
       down: (c.download_create ?? 0) + (c.download_overwrite ?? 0),
       delRemote: c.delete_remote ?? 0,
       delLocal: c.delete_local ?? 0,
-      conflicts: result.conflicts.length,
+      // nothing was lost where both versions were merged
+      conflicts: result.conflicts.filter((x) => x.rule !== "merged").length,
     };
     const problem = (msg: string) => notice(msg, this.failureNoticeMs());
     if (stopped) {

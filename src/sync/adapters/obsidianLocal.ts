@@ -479,7 +479,8 @@ export class ObsidianLocalStore implements LocalStore {
     if (children.files.length > 0 || children.folders.length > 0) {
       return false;
     }
-    await this.adapter.rmdir(folder, false);
+    // Obsidian on a computer refuses any folder without `true`, on mobile it ignores the value
+    await this.adapter.rmdir(folder, true);
     this.knownFolders.delete(folder);
     return true;
   }
