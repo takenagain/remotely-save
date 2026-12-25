@@ -368,7 +368,7 @@ describe("sync/engine: concurrency and byte budget (T-EX-02)", () => {
     assert.ok(huge);
     for (const t of w.bucket.transfers) {
       if (t === huge) continue;
-      const overlap = t.startTick < huge.endTick && huge.startTick < t.endTick;
+      const overlap: boolean = t.startTick < huge.endTick && huge.startTick < t.endTick;
       assert.ok(!overlap, `${t.key} overlaps the 100 MiB transfer`);
     }
     const others = w.bucket.transfers.filter((t) => t !== huge);

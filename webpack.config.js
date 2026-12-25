@@ -34,6 +34,11 @@ module.exports = {
     }),
   ],
   module: {
+    parser: {
+      // Obsidian loads one file only: a dynamic import inside a package (the AWS SDK has one)
+      // must not become a second file.
+      javascript: { dynamicImportMode: "eager" },
+    },
     rules: [
       {
         test: /\.worker\.ts$/,
@@ -67,8 +72,7 @@ module.exports = {
       // buffer: require.resolve("buffer/"),
       // console: require.resolve("console-browserify"),
       // constants: require.resolve("constants-browserify"),
-      crypto: require.resolve("crypto-browserify"),
-      // crypto: false,
+      crypto: false,
       // domain: require.resolve("domain-browser"),
       // events: require.resolve("events"),
       fs: false,
@@ -88,7 +92,7 @@ module.exports = {
       // timers: require.resolve("timers-browserify"),
       tls: false,
       // tty: require.resolve("tty-browserify"),
-      url: require.resolve("url/"),
+      url: false,
       // util: require.resolve("util"),
       // vm: require.resolve("vm-browserify"),
       vm: false,

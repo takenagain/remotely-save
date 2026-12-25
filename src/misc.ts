@@ -1,7 +1,6 @@
 import * as path from "path";
 import type { Vault } from "obsidian";
 
-import emojiRegex from "emoji-regex";
 import { base32 } from "rfc4648";
 
 declare global {
@@ -121,16 +120,6 @@ export const copyArrayBuffer = (src: ArrayBuffer) => {
 
 export const base64ToBase32 = (a: string) => {
   return base32.stringify(Buffer.from(a, "base64"));
-};
-
-/**
- * Use regex to detect a text contains emoji or not.
- * @param a
- * @returns
- */
-export const hasEmojiInText = (a: string) => {
-  const regex = emojiRegex();
-  return regex.test(a);
 };
 
 /**

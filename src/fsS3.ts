@@ -12,19 +12,8 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
-import type { HttpHandlerOptions } from "@aws-sdk/types";
-import {
-  FetchHttpHandler,
-  type FetchHttpHandlerOptions,
-} from "@smithy/fetch-http-handler";
-// @ts-ignore
-import { requestTimeout } from "@smithy/fetch-http-handler/dist-es/request-timeout";
-import { type HttpRequest, HttpResponse } from "@smithy/protocol-http";
-import { buildQueryString } from "@smithy/querystring-builder";
-// biome-ignore lint/suspicious/noShadowRestrictedNames: <explanation>
-import AggregateError from "aggregate-error";
 import * as mime from "mime-types";
-import { Platform, type RequestUrlParam, requestUrl } from "obsidian";
+import { requestUrl } from "obsidian";
 import PQueue from "p-queue";
 import { DEFAULT_CONTENT_TYPE, type S3Config } from "./baseTypes";
 import { VALID_REQURL } from "./baseTypesObs";
@@ -32,145 +21,7 @@ import { bufferToArrayBuffer, getFolderLevels } from "./misc";
 
 import type { Entity } from "./baseTypes";
 import { FakeFs } from "./fsAll";
-import { s3ErrorLogLevel } from "./s3ResponseLog";
-
-////////////////////////////////////////////////////////////////////////////////
-// special handler using Obsidian requestUrl
-////////////////////////////////////////////////////////////////////////////////
-
-/**
- * This is close to origin implementation of FetchHttpHandler
- * https://github.com/aws/aws-sdk-js-v3/blob/main/packages/fetch-http-handler/src/fetch-http-handler.ts
- * that is released under Apache 2 License.
- * But this uses Obsidian requestUrl instead.
- */
-class ObsHttpHandler extends FetchHttpHandler {
-  requestTimeoutInMs: number | undefined;
-  reverseProxyNoSignUrl: string | undefined;
-  constructor(
-    options?: FetchHttpHandlerOptions,
-    reverseProxyNoSignUrl?: string
-  ) {
-    super(options);
-    this.requestTimeoutInMs =
-      options === undefined ? undefined : options.requestTimeout;
-    this.reverseProxyNoSignUrl = reverseProxyNoSignUrl;
-  }
-  async handle(
-    request: HttpRequest,
-    { abortSignal }: HttpHandlerOptions = {}
-  ): Promise<{ response: HttpResponse }> {
-    if (abortSignal?.aborted) {
-      const abortError = new Error("Request aborted");
-      abortError.name = "AbortError";
-      return Promise.reject(abortError);
-    }
-
-    let path = request.path;
-    if (request.query) {
-      const queryString = buildQueryString(request.query);
-      if (queryString) {
-        path += `?${queryString}`;
-      }
-    }
-
-    const { port, method } = request;
-    let url = `${request.protocol}//${request.hostname}${
-      port ? `:${port}` : ""
-    }${path}`;
-    if (
-      this.reverseProxyNoSignUrl !== undefined &&
-      this.reverseProxyNoSignUrl !== ""
-    ) {
-      const urlObj = new URL(url);
-      urlObj.host = this.reverseProxyNoSignUrl;
-      url = urlObj.href;
-    }
-    const body =
-      method === "GET" || method === "HEAD" ? undefined : request.body;
-
-    const transformedHeaders: Record<string, string> = {};
-    for (const key of Object.keys(request.headers)) {
-      const keyLower = key.toLowerCase();
-      if (keyLower === "host" || keyLower === "content-length") {
-        continue;
-      }
-      transformedHeaders[keyLower] = request.headers[key];
-    }
-
-    let contentType: string | undefined = undefined;
-    if (transformedHeaders["content-type"] !== undefined) {
-      contentType = transformedHeaders["content-type"];
-    }
-
-    let transformedBody: any = body;
-    if (ArrayBuffer.isView(body)) {
-      transformedBody = bufferToArrayBuffer(body);
-    }
-
-    const param: RequestUrlParam = {
-      body: transformedBody,
-      headers: transformedHeaders,
-      method: method,
-      url: url,
-      contentType: contentType,
-    };
-
-    const raceOfPromises = [
-      requestUrl({ ...param, throw: false }).then((rsp) => {
-        // Obsidian's default (throw: true) drops the S3 error body and throws
-        // an error without $metadata, so the SDK never retries 5xx. With
-        // throw: false we return error responses like FetchHttpHandler does:
-        // the SDK parses the S3 error and retries 500/502/503/504 itself.
-        // The body is logged because the SDK error may not keep it (e.g. B2
-        // answers some errors with JSON instead of S3 XML).
-        if (rsp.status >= 400) {
-          const bodyText = new TextDecoder().decode(rsp.arrayBuffer);
-          // Expected misses (404 on GET/HEAD, 412 on GET) are not errors.
-          const log =
-            s3ErrorLogLevel(method, rsp.status) === "debug"
-              ? console.debug
-              : console.error;
-          log(
-            `S3 ${method} ${request.path} status ${rsp.status}: ${bodyText.slice(0, 1000)}`
-          );
-        }
-        const headers = rsp.headers;
-        const headersLower: Record<string, string> = {};
-        for (const key of Object.keys(headers)) {
-          headersLower[key.toLowerCase()] = headers[key];
-        }
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new Uint8Array(rsp.arrayBuffer));
-            controller.close();
-          },
-        });
-        return {
-          response: new HttpResponse({
-            headers: headersLower,
-            statusCode: rsp.status,
-            body: stream,
-          }),
-        };
-      }),
-      requestTimeout(this.requestTimeoutInMs),
-    ];
-
-    if (abortSignal) {
-      raceOfPromises.push(
-        new Promise<never>((resolve, reject) => {
-          abortSignal.onabort = () => {
-            const abortError = new Error("Request aborted");
-            abortError.name = "AbortError";
-            reject(abortError);
-          };
-        })
-      );
-    }
-    return Promise.race(raceOfPromises);
-  }
-}
+import { ObsHttpHandler } from "./obsHttpHandler";
 
 ////////////////////////////////////////////////////////////////////////////////
 // other stuffs
@@ -211,7 +62,7 @@ const getObjectBodyToArrayBuffer = async (
       const chunks: Uint8Array[] = [];
       b.on("data", (chunk) => chunks.push(chunk));
       b.on("error", reject);
-      b.on("end", () => resolve(bufferToArrayBuffer(Buffer.concat(chunks))));
+      b.on("end", () => resolve(bufferToArrayBuffer(Buffer.concat(chunks)) as ArrayBuffer));
     })) as ArrayBuffer;
   } else if (b instanceof ReadableStream) {
     return await new Response(b, {}).arrayBuffer();
@@ -239,7 +90,7 @@ const getS3Client = (s3Config: S3Config) => {
         secretAccessKey: s3Config.s3SecretAccessKey,
       },
       requestHandler: new ObsHttpHandler(
-        undefined,
+        requestUrl,
         s3Config.reverseProxyNoSignUrl
       ),
       // Only compute and validate checksums when an operation requires them.
@@ -459,11 +310,10 @@ export class FakeFsS3 extends FakeFs {
       concurrency: partsConcurrency,
       autoStart: true,
     });
-    queueHead.on("error", (error) => {
-      queueHead.pause();
-      queueHead.clear();
-      throw error;
-    });
+    // Listens from the start, so a request that fails while the next page is
+    // still being listed is not missed.
+    const headFailed = queueHead.onError();
+    headFailed.catch(() => queueHead.clear());
 
     let isTruncated = true;
     do {
@@ -480,7 +330,7 @@ export class FakeFsS3 extends FakeFs {
       if (this.s3Config.useAccurateMTime) {
         // head requests of all objects, love it
         for (const content of rsp.Contents) {
-          queueHead.add(async () => {
+          const head = queueHead.add(async () => {
             const rspHead = await this.s3Client.send(
               new HeadObjectCommand({
                 Bucket: this.s3Config.s3BucketName,
@@ -505,6 +355,7 @@ export class FakeFsS3 extends FakeFs {
               );
             }
           });
+          head.catch(() => {}); // reported by headFailed
         }
       }
 
@@ -526,7 +377,7 @@ export class FakeFsS3 extends FakeFs {
     } while (isTruncated);
 
     // wait for any head requests
-    await queueHead.onIdle();
+    await Promise.race([headFailed, queueHead.onIdle()]);
 
     // ensemble fake rsp
     // in the end, we need to transform the response list
