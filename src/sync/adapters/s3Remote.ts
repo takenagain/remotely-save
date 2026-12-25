@@ -443,6 +443,15 @@ export class S3RemoteStore implements RemoteStore {
           `listing the bucket returned status ${rsp?.$metadata?.httpStatusCode}`
         );
       }
+      if (
+        rsp.IsTruncated === undefined &&
+        rsp.KeyCount === undefined &&
+        rsp.Name === undefined &&
+        rsp.Contents === undefined
+      ) {
+        // An empty answer or some other page (a network login) must not look like an empty bucket.
+        throw new SyncError("listing", "the answer is not a bucket list");
+      }
       objects.push(...(rsp.Contents ?? []));
       if (!rsp.IsTruncated) {
         break;
@@ -668,7 +677,7 @@ export class S3RemoteStore implements RemoteStore {
     const meta = this.metaFrom(
       key,
       rsp,
-      sent === null ? rsp.ContentLength ?? stored.byteLength : Number(sent[2])
+      sent === null ? (rsp.ContentLength ?? stored.byteLength) : Number(sent[2])
     );
     if (expect !== undefined && !sameToken(meta.token, expect)) {
       throw new SyncError(

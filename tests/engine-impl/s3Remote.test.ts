@@ -129,6 +129,33 @@ describe("Engine impl: S3 adapter", () => {
     }
   });
 
+  it("does not read an answer that is no bucket list as an empty bucket", async () => {
+    // The SDK gives an empty object for a 200 answer without a body or with another XML document.
+    const answers: [object, boolean][] = [
+      [{}, false],
+      [{ Name: "bucket", KeyCount: 0, IsTruncated: false }, true],
+      [{ IsTruncated: false }, true],
+      [{ Name: "bucket" }, true],
+    ];
+    for (const [page, isList] of answers) {
+      const store = new S3RemoteStore(cfg(), "", "rclone-base64", {
+        client: mockClient(() => ({
+          $metadata: { httpStatusCode: 200 },
+          ...page,
+        })),
+        cipher: stubCipher(),
+      });
+      if (isList) {
+        assert.deepEqual((await store.list()).files, []);
+      } else {
+        await assert.rejects(
+          store.list(),
+          (e: any) => e.syncErrorKind === "listing"
+        );
+      }
+    }
+  });
+
   it("decrypts names, skips raw junk, reports duplicates, aborts on a bad name", async () => {
     const client = mockClient(() => ({
       $metadata: { httpStatusCode: 200 },
