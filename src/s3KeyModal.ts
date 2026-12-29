@@ -6,8 +6,8 @@
  */
 
 import { type App, Modal, Setting, type TextComponent } from "obsidian";
+import type { RemotelySavePluginSettings } from "./baseTypes";
 import type { TransItemType } from "./i18n";
-import type RemotelySavePlugin from "./main"; // unavoidable
 import {
   DEFAULT_SECRET_NAMES,
   type SecretStore,
@@ -25,16 +25,16 @@ import { hideTextValue } from "./settingsPasswordField";
 
 /** "choose": the saved S3 keys; "add": a new one; "edit": the one with this name. */
 export type S3KeyModalView =
-  | { kind: "choose" }
-  | { kind: "add" }
-  | { kind: "edit"; name: string };
+  { kind: "choose" } | { kind: "add" } | { kind: "edit"; name: string };
 
 export class S3KeyModal extends Modal {
   constructor(
     app: App,
-    private readonly plugin: RemotelySavePlugin,
+    private readonly t: (x: TransItemType, vars?: any) => string,
     private readonly store: SecretStore,
     private readonly start: S3KeyModalView,
+    /** The settings to choose the key in. They are saved by the caller. */
+    private readonly settings: RemotelySavePluginSettings,
     /** Called after another key was chosen, or the chosen one was changed. */
     private readonly onChanged: () => void
   ) {
@@ -50,12 +50,8 @@ export class S3KeyModal extends Modal {
     this.contentEl.empty();
   }
 
-  private t(x: TransItemType, vars?: any) {
-    return this.plugin.i18n.t(x, vars);
-  }
-
   private get currentName() {
-    return this.plugin.settings.s3.s3KeySecretName ?? "";
+    return this.settings.s3.s3KeySecretName ?? "";
   }
 
   private show(view: S3KeyModalView) {
@@ -76,9 +72,8 @@ export class S3KeyModal extends Modal {
     }
   }
 
-  private async use(name: string) {
-    linkSecret(this.plugin.settings, "s3Key", name);
-    await this.plugin.saveSettings();
+  private use(name: string) {
+    linkSecret(this.settings, "s3Key", name);
     this.close();
     this.onChanged();
   }
@@ -168,14 +163,14 @@ export class S3KeyModal extends Modal {
       return undefined;
     };
 
-    const save = async () => {
+    const save = () => {
       let error = problem();
       if (error === undefined) {
         try {
           writeS3Key(store, name, {
             accessKeyId: keyId,
             secretAccessKey:
-              secret !== "" ? secret : before?.secretAccessKey ?? "",
+              secret !== "" ? secret : (before?.secretAccessKey ?? ""),
           });
         } catch (e) {
           error = this.t("s3key_error_store", {
@@ -192,7 +187,7 @@ export class S3KeyModal extends Modal {
         this.leaveForm();
         return;
       }
-      await this.use(name);
+      this.use(name);
     };
 
     const setUpField = (text: TextComponent, set: (val: string) => void) => {
@@ -207,7 +202,7 @@ export class S3KeyModal extends Modal {
       text.inputEl.addEventListener("keydown", (evt) => {
         if (evt.key === "Enter" && !evt.isComposing) {
           evt.preventDefault();
-          void save();
+          save();
         }
       });
     };

@@ -35,11 +35,11 @@ https://www.backblaze.com/cloud-storage
 9. Go to Remotely Save settings in Obsidian. In the **S3 connection** section:
 
    - Set **Endpoint** to the `Endpoint` from Backblaze (see 4. above).
-   - Set **Region** to the region in the endpoint, for example `us-east-005`. It is the part between `s3.` and `.backblazeb2.com`.
+   - **Region** is filled in from the endpoint, for example `us-east-005`. It is the part between `s3.` and `.backblazeb2.com`.
    - Set **Bucket name** to the `bucketname` from Backblaze (see 5. above).
    - Click **Add S3 key…** in the **S3 key** row. In the dialog, set **Key ID** to the `keyID` (see 8. above) and **Secret access key** to the `applicationKey` (see 8. above). Keep the suggested **Name**, or enter your own, for example `backblaze` (lowercase letters, digits and dashes). Click **Save**.
 
-10. Click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab, to see if you can connect to the B2 bucket.
+10. Click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab, to see if you can connect to the B2 bucket. Then click **Save changes** next to it.
 
 11. Sync!
 

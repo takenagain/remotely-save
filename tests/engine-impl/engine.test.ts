@@ -147,7 +147,72 @@ describe("Engine impl: runSync end to end", () => {
     assert.equal(r.firstSyncCompleted, true);
   });
 
-  it("push: never touches local files and never overwrites an unsynced remote file", async () => {
+  it("pull: the bucket wins over settings files that Obsidian wrote again after the first pull", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock).withMarker();
+    const conf = (name: string) => `.obsidian/${name}.json`;
+    remote.put(conf("app"), '{"fontSize":16}', clock.now() - 10_000);
+    remote.put(conf("appearance"), '{"theme":"x"}', clock.now() - 10_000);
+    remote.put(conf("hotkeys"), "{}", clock.now() - 10_000);
+    remote.put("Notes/a.md", "a", clock.now() - 10_000);
+    const B = makeDevice(clock, remote);
+    B.local.put(conf("app"), "{}");
+    assert.equal((await sync(B, "pull")).status, "ok");
+    clock.advance(60_000);
+
+    // Obsidian starts again: one file only gets a new time, one gets old settings, one is lost
+    B.local.put(conf("appearance"), '{"theme":"x"}');
+    B.local.put(conf("app"), '{"fontSize":21}');
+    B.local.files.delete(conf("hotkeys"));
+    const r = await sync(B, "pull");
+    assert.equal(r.status, "ok");
+    assert.deepEqual(r.countsByAction, {
+      noop: 1,
+      adopt: 1,
+      download_overwrite: 1,
+      download_create: 1,
+    });
+    assert.equal(B.local.text(conf("app")), '{"fontSize":16}');
+    assert.equal(B.local.text(conf("hotkeys")), "{}");
+    assert.equal(dec(B.local.trashed.slice(-1)[0].bytes), '{"fontSize":21}');
+
+    // and the mode that follows has nothing to send
+    const writes = remote.mutations();
+    const bidirectional = await sync(B);
+    assert.deepEqual(bidirectional.countsByAction, { noop: 4 });
+    assert.equal(remote.mutations(), writes);
+  });
+
+  it("a one-way mode brings back what its target lost, however much that is", async () => {
+    const clock = new FakeClock();
+    const remote = new MemRemote(clock);
+    const A = makeDevice(clock, remote);
+    for (let i = 0; i < 30; i++) {
+      A.local.put(`n${i}.md`, `c${i}`);
+    }
+    assert.equal((await sync(A)).status, "ok");
+    for (const left of [5, 0]) {
+      for (let i = left; i < 30; i++) {
+        A.local.files.delete(`n${i}.md`);
+      }
+      const r = await sync(A, "pull");
+      assert.equal(r.abortReason, undefined);
+      assert.equal(r.countsByAction.download_create, 30 - left);
+      for (let i = left; i < 30; i++) {
+        remote.objects.delete(`n${i}.md`);
+      }
+      const p = await sync(A, "push");
+      assert.equal(p.abortReason, undefined);
+      assert.equal(p.countsByAction.upload_create, 30 - left);
+    }
+    // an empty source is still a reason to stop
+    remote.objects.clear();
+    const none = await sync(A, "pull");
+    assert.equal(none.abortReason, "remote_empty_with_history");
+    assert.equal(A.local.files.size, 30);
+  });
+
+  it("push: this device is the master, also for a file that it never synced", async () => {
     const clock = new FakeClock();
     const remote = new MemRemote(clock).withMarker();
     remote.put(".obsidian/app.json", '{"remote":true}');
@@ -157,20 +222,24 @@ describe("Engine impl: runSync end to end", () => {
     B.local.put("mine.md", "m");
     const r = await sync(B, "push");
     assert.equal(r.status, "ok");
-    assert.equal(B.local.mutations(), 0);
-    assert.equal(remote.text(".obsidian/app.json"), '{"remote":true}');
+    assert.equal(B.local.text(".obsidian/app.json"), "{}");
+    assert.equal(remote.text(".obsidian/app.json"), "{}");
     assert.equal(remote.text("mine.md"), "m");
+    assert.equal(remote.text("remote-only.md"), "r");
     assert.equal(remote.calls.delete ?? 0, 0);
-    assert.equal(r.countsBySkipReason.conflict_never_synced, 1);
     assert.equal(r.countsBySkipReason.remote_only_in_push, 1);
     assert.equal(r.firstSyncCompleted, true);
 
-    // A8: first-sync is per key. The never-synced key is still row N4: the remote wins.
+    // A2: what the bucket had is in the trash of this device
+    assert.deepEqual(
+      B.local.trashedCopies.map((t) => dec(t.bytes)),
+      ['{"remote":true}']
+    );
     const r2 = await sync(B);
     assert.equal(r2.firstSync, false);
-    assert.equal(B.local.text(".obsidian/app.json"), '{"remote":true}');
-    assert.equal(B.local.trashed[0].key, ".obsidian/app.json");
-    assert.equal(r2.conflicts[0].rule, "first_sync_remote");
+    assert.equal(B.local.text(".obsidian/app.json"), "{}");
+    assert.equal(B.local.text("remote-only.md"), "r");
+    assert.deepEqual(r2.conflicts, []);
   });
 
   it("an identity change puts the device in first-sync mode: no deletions", async () => {

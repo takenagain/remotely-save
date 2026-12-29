@@ -43,6 +43,7 @@ export const CONFLICT_ACTIONS: readonly ConflictActionType[] = [
 
 const DELETE_DESTINATIONS = ["system", "obsidian"] as const;
 
+/** The settings of a new device. */
 export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   s3: DEFAULT_S3_CONFIG,
   password: "",
@@ -50,11 +51,36 @@ export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   serviceType: "s3",
   currLogLevel: "info",
   autoRunEveryMilliseconds: -1,
+  initRunAfterMilliseconds: 10 * 1000,
+  syncOnSaveAfterMilliseconds: -1,
+  concurrency: 5,
+  syncConfigDir: true,
+  lang: "auto",
+  skipSizeLargerThan: -1,
+  // the index of Smart Connections, except its large files, which it makes again itself
+  ignorePaths: ["^\\.smart-env/multi/"],
+  syncHiddenFolders: [".smart-env"],
+  enableStatusBarInfo: true,
+  deleteToWhere: "obsidian",
+  conflictAction: "keep_newer",
+  protectModifyPercentage: 10,
+  syncDirection: "bidirectional",
+  obfuscateSettingFile: true,
+  enableMobileStatusBar: false,
+  encryptionMethod: "rclone-base64",
+};
+
+/**
+ * The defaults of all versions before 0.8.0. They never change: a setting that is missing has the
+ * value it has here, both in the settings an older version left and in a settings link.
+ */
+export const DEFAULTS_BEFORE_0_8: RemotelySavePluginSettings = {
+  ...DEFAULT_SETTINGS,
+  autoRunEveryMilliseconds: -1,
   initRunAfterMilliseconds: -1,
   syncOnSaveAfterMilliseconds: -1,
   concurrency: 5,
   syncConfigDir: false,
-  lang: "auto",
   skipSizeLargerThan: -1,
   ignorePaths: [],
   syncHiddenFolders: [],
@@ -63,9 +89,6 @@ export const DEFAULT_SETTINGS: RemotelySavePluginSettings = {
   conflictAction: "keep_newer",
   protectModifyPercentage: 10,
   syncDirection: "bidirectional",
-  obfuscateSettingFile: true,
-  enableMobileStatusBar: false,
-  encryptionMethod: "rclone-base64",
 };
 
 /**
@@ -159,7 +182,9 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
  * Turn anything found in data.json (or an import) into valid settings
  * (docs/engine/DESIGN.md section 14).
  *
- * - Missing or malformed values get their defaults.
+ * - Without any settings (a new device) they are the defaults. A value that is missing from
+ *   existing settings, or malformed, gets the default from before version 0.8.0, so that an update
+ *   changes nothing.
  * - The remote is always S3: any other `serviceType` becomes `s3`.
  * - `syncDirection` maps legacy values (REQUIREMENTS.md M8).
  * - `conflictAction` keeps `keep_newer` or `keep_larger`; anything else
@@ -175,8 +200,11 @@ export const normalizeS3Config = (raw: unknown): S3Config => {
  * The input is never modified.
  */
 export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
-  const src = isRecord(raw) ? raw : {};
-  const d = DEFAULT_SETTINGS;
+  if (!isRecord(raw) || Object.keys(raw).length === 0) {
+    return cloneDeep(DEFAULT_SETTINGS);
+  }
+  const src = raw;
+  const d = DEFAULTS_BEFORE_0_8;
 
   const password = asString(src.password, d.password);
   // Name of the keychain secret holding the password (src/secrets.ts).
@@ -236,6 +264,19 @@ export const normalizeSettings = (raw: unknown): RemotelySavePluginSettings => {
     cloneDeep(src),
     known
   ) as unknown as RemotelySavePluginSettings;
+};
+
+/** Whether there is a remote to sync with. Until then nothing can sync, and nothing should try. */
+export const hasRemote = ({ s3 }: RemotelySavePluginSettings): boolean => {
+  const isSet = (x: string | undefined) => (x ?? "").trim() !== "";
+  return (
+    isSet(s3.s3Endpoint) &&
+    isSet(s3.s3BucketName) &&
+    // the key, or one in an older form that could not be moved into the keychain yet
+    (isSet(s3.s3KeySecretName) ||
+      isSet(s3.s3AccessKeyIDSecretName) ||
+      isSet(s3.s3AccessKeyID))
+  );
 };
 
 /** The settings the sync engine reads (DESIGN.md 14.1), from normalised plugin settings. */

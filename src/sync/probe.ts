@@ -31,7 +31,7 @@ export const selectProbes: SelectProbesFn = (
   const res: ProbeRequest[] = [];
   for (const s of keys) {
     const row = rowOf(s);
-    const equality = needsEquality(s);
+    const equality = needsEquality(s, mode);
     const bidirectional = mode === "bidirectional";
     // Only B5 in bidirectional mode goes to the resolver (A8: N4 always lets the remote win).
     let needClientMtime = false;

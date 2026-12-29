@@ -532,13 +532,14 @@ describe("sync/engine: base records only after success (T-EX-07, S5.1, M6)", () 
   });
 
   it("a one-way skip never touches the base", async () => {
-    const { w, A } = await inSync({ "k.md": "v1" });
+    const { w, A } = await inSync({ "k.md": "v1", "other.md": "x" });
     w.clock.advance(5000);
     A.local.put("k.md", "v2");
+    w.bucket.externalDelete("k.md");
     const before = A.base().get("k.md");
     const run = await sync(A, { mode: "pull" });
     assertOk(run);
-    assert.ok(skipReasons(run, "k.md").includes("local_change_not_pushed"));
+    assert.ok(skipReasons(run, "k.md").includes("source_delete_not_propagated"));
     assert.deepEqual(A.base().get("k.md"), before);
   });
 });

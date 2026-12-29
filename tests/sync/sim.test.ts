@@ -306,7 +306,19 @@ class Sim {
     if (r.mode === "push") {
       assert.deepEqual(callsOf(run, "local", "write", true), [], "I5: push wrote a local file");
       assert.deepEqual(callsOf(run, "local", "trash", true), [], "I5: push trashed a local file");
+      // A2: the replaced bucket versions that were never synced here go to the local trash
+      const replaced = (r.plan?.items ?? []).filter((x) => x.action === "upload_overwrite" && ["N4", "B3", "B5"].includes(x.row));
+      const copies = callsOf(run, "local", "trashBytes", true);
+      assert.ok(copies.length <= replaced.length, `I5: push wrote more than the replaced versions: ${describeRun(run)}`);
       assert.deepEqual(callsOf(run, "remote", "delete", true), [], "I5: push deleted a remote object");
+    }
+    // I10 (A21): after a one-way run the target holds the source's version of every file of the source
+    if (r.mode !== "bidirectional" && r.status === "ok" && !this.faultActive && this.fsMode === "exact") {
+      const local = this.liveMap(d.local.liveKeys(), (k) => d.local.files.get(k)?.bytes, new Set());
+      const remote = this.liveMap(this.w.bucket.liveKeys(), (k) => this.w.bucket.objects.get(k)?.bytes, new Set());
+      const [source, target] = r.mode === "pull" ? [remote, local] : [local, remote];
+      const other = [...source].filter(([k, h]) => target.get(k) !== h).map(([k]) => k);
+      assert.deepEqual(other, [], `I10: not the source's version after ${r.mode}: ${describeRun(run)}`);
     }
     // I6 (A8) and I8: every deletion had a base record whose surviving side was unchanged.
     for (const k of remoteDeletes(run)) {

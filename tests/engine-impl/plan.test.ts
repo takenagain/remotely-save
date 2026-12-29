@@ -92,11 +92,10 @@ const dnX: Expect = ["download_overwrite"];
 const dnT: Expect = ["download_overwrite", undefined, true];
 const sk = (r: PlanSkipReason): Expect => ["skip", r];
 
-// Transcription of DESIGN.md 6.2 to 6.4 with AMENDMENTS-1 A6 and A8: [flag false, flag true].
+// Transcription of DESIGN.md 6.2 to 6.4 with AMENDMENTS-1 A8 and A21: [flag false, flag true].
 // A8: the global first-sync flag no longer changes any decision, so both columns are equal.
 // N1 to N4 are the per-key first-sync rows; N4 in bidirectional mode always lets the remote win
 // with the local loser in the trash. For B5 the local side is newer (resolver: local wins).
-const prunedTarget: Expect = ["prune_base", "target_delete_not_propagated"];
 const TABLE: Record<SyncMode, Record<string, [Expect, Expect]>> = {
   bidirectional: {
     N1: [up1, up1],
@@ -120,11 +119,11 @@ const TABLE: Record<SyncMode, Record<string, [Expect, Expect]>> = {
     N3: [["adopt"], ["adopt"]],
     N4: [dnT, dnT],
     B1: [["noop"], ["noop"]],
-    B2: [sk("local_change_not_pushed"), sk("local_change_not_pushed")],
+    B2: [dnT, dnT],
     B3: [dnX, dnX],
     B4: [["adopt"], ["adopt"]],
     B5: [dnT, dnT],
-    B6: [prunedTarget, prunedTarget],
+    B6: [dn1, dn1],
     B7: [dn1, dn1],
     B8: [
       sk("source_delete_not_propagated"),
@@ -140,10 +139,10 @@ const TABLE: Record<SyncMode, Record<string, [Expect, Expect]>> = {
     N1: [up1, up1],
     N2: [sk("remote_only_in_push"), sk("remote_only_in_push")],
     N3: [["adopt"], ["adopt"]],
-    N4: [sk("conflict_never_synced"), sk("conflict_never_synced")],
+    N4: [upX, upX],
     B1: [["noop"], ["noop"]],
     B2: [upX, upX],
-    B3: [sk("remote_change_not_pulled"), sk("remote_change_not_pulled")],
+    B3: [upX, upX],
     B4: [["adopt"], ["adopt"]],
     B5: [upX, upX],
     B6: [
@@ -154,7 +153,7 @@ const TABLE: Record<SyncMode, Record<string, [Expect, Expect]>> = {
       sk("source_delete_not_propagated"),
       sk("source_delete_not_propagated"),
     ],
-    B8: [prunedTarget, prunedTarget],
+    B8: [up1, up1],
     B9: [up1, up1],
     B10: [["prune_base"], ["prune_base"]],
   },
@@ -193,10 +192,17 @@ describe("Engine impl: plan decision tables", () => {
           skipReason ? `:${skipReason}` : ""
         }`, () => {
           const s = stateOf(L, R);
+          // A21: a one-way mode also compares the files that only its target side changed
+          const compares =
+            eq ??
+            ((mode === "pull" && row === "B2") ||
+            (mode === "push" && row === "B3")
+              ? false
+              : undefined);
           const probe: ProbeResult | undefined =
-            eq === undefined
+            compares === undefined
               ? { key: K }
-              : { key: K, equal: eq, clientMtimeMs: 1_000 };
+              : { key: K, equal: compares, clientMtimeMs: 1_000 };
           const p = plan(inputFor(s, mode, firstSync, probe));
           assert.equal(p.items.length, 1);
           const item = p.items[0];
@@ -594,17 +600,20 @@ describe("Engine impl: guard arithmetic", () => {
     // The ratio still applies to the keys that are counted: 9 of 20 plain keys on the remote.
     assert.equal(run(20, 9, 5).abort, "remote_mostly_missing_with_history");
   });
-  it("A6: a skipped target deletion in a one-way mode prunes the base", () => {
-    const pull = plan(
-      inputFor(stateOf("del", "same"), "pull", false, { key: K })
-    );
-    assert.equal(pull.items[0].action, "prune_base");
-    assert.equal(pull.items[0].skipReason, "target_delete_not_propagated");
-    assert.equal(pull.items[0].guardCounted, false);
-    const push = plan(
-      inputFor(stateOf("same", "del"), "push", false, { key: K })
-    );
-    assert.equal(push.items[0].action, "prune_base");
-    assert.equal(push.items[0].skipReason, "target_delete_not_propagated");
+  it("A21: a one-way mode adopts a target file that only got a new time", () => {
+    for (const [mode, L, R] of [
+      ["pull", "chg", "same"],
+      ["push", "same", "chg"],
+    ] as [SyncMode, Side, Side][]) {
+      const s = stateOf(L, R);
+      const p = plan(
+        inputFor(s, mode, false, { key: K, equal: true, equalBy: "bytes" })
+      );
+      assert.equal(p.items[0].action, "adopt");
+      assert.equal(p.items[0].guardCounted, false);
+      // without the comparison the key waits for the next run
+      const none = plan(inputFor(s, mode, false, { key: K }));
+      assert.equal(none.items[0].skipReason, "probe_failed");
+    }
   });
 });

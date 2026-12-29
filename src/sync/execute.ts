@@ -47,8 +47,8 @@ export interface ExecuteOptions {
   prunedKeys: string[];
   /** A7: keys already adopted during the probes. */
   adoptedKeys?: Set<string>;
-  /** A20: what the merged files held at their last sync, as far as it is known. */
-  baseTexts?: ReadonlyMap<string, string>;
+  /** The base records of the keys that have one. */
+  baseRecords: ReadonlyMap<string, BaseRecord | undefined>;
   signal?: AbortSignal;
   callbacks?: SyncCallbacks;
   /** Called whenever an operation or a part of a large file finishes (watchdog progress). */
@@ -129,7 +129,7 @@ export const remoteCopyName = (key: string, nowMs: number): string => {
 /** A2: up! rows that overwrite a remote version this device never synced. */
 const overwritesUnsyncedRemote = (item: PlanItem) =>
   item.action === "upload_overwrite" &&
-  (item.row === "N4" || item.row === "B5");
+  (item.row === "N4" || item.row === "B3" || item.row === "B5");
 
 export const executePlan = async (
   plan: SyncPlan,
@@ -332,6 +332,7 @@ export const executePlan = async (
         bytesEqual(await local.read(key), read.bytes);
     }
     const mtimeMs = read.meta.clientMtimeMs ?? read.meta.lastModifiedMs;
+    const synced = opts.baseRecords.get(key);
     let after: LocalFile;
     if (identical) {
       if (!sameLocal(await local.stat(key), item.expectLocal)) {
@@ -346,6 +347,12 @@ export const executePlan = async (
           ctimeMs: read.meta.clientCtimeMs,
           expect: item.expectLocal,
           trashExisting: item.trashLocalFirst,
+          // A21: when the pull is stopped between moving the old file and renaming the new one, the
+          // file is missing here, and the next bidirectional run must not take that for a deletion.
+          beforeReplace:
+            plan.mode === "pull" && synced !== undefined
+              ? () => upsert({ ...synced, replacing: true })
+              : undefined,
         });
       } catch (e) {
         if (errorKind(e) === "precondition") {
@@ -392,7 +399,7 @@ export const executePlan = async (
       bytes === undefined
         ? undefined
         : mergeSettings(
-            opts.baseTexts?.get(key),
+            opts.baseRecords.get(key)?.text,
             mine,
             new TextDecoder().decode(bytes),
             item.conflict!.winner

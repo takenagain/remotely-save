@@ -851,7 +851,8 @@ export class MemRemote implements RemoteStore {
 
 /**
  * "write" faults fire before anything happens. "write_rename" fires after the temp file was
- * written and before the target is touched (torn write, A1). "write_after_trash" fires after the
+ * written and before the target is touched (torn write, A1). "write_replace" fires when the existing
+ * target is about to be moved aside. "write_after_trash" fires after the
  * existing target was moved aside and before the rename (download fails after the trash move).
  */
 export type LocalOp =
@@ -860,6 +861,7 @@ export type LocalOp =
   | "read"
   | "write"
   | "write_rename"
+  | "write_replace"
   | "write_after_trash"
   | "trash"
   | "trashBytes"
@@ -1141,7 +1143,7 @@ export class MemLocal implements LocalStore {
   async write(
     key: string,
     bytes: ArrayBuffer,
-    opts: { mtimeMs: number; ctimeMs?: number; expect?: LocalFile | null; trashExisting?: boolean }
+    opts: { mtimeMs: number; ctimeMs?: number; expect?: LocalFile | null; trashExisting?: boolean; beforeReplace?: () => Promise<void> }
   ): Promise<LocalFile> {
     return this.run("write", key, async () => {
       if (this.folderIdx.has(this.idx(asFolderKey(key)))) {
@@ -1169,6 +1171,8 @@ export class MemLocal implements LocalStore {
       }
       // 3. move the existing target aside
       if (target !== undefined) {
+        await opts.beforeReplace?.();
+        this.faults.check("write_replace", key);
         const prev = this.files.get(target) as LocalEntry;
         if (opts.trashExisting) {
           this.trashBin.push({ key, bytes: prev.bytes, atMs: now, fromRemote: false });

@@ -29,6 +29,8 @@ import {
 } from "./fakes";
 
 export interface SyncOpts {
+  /** A20: files that something else keeps up to date. */
+  updatedElsewhere?: string[];
   mode?: SyncMode;
   dryRun?: boolean;
   trigger?: SyncTrigger;
@@ -98,7 +100,7 @@ export async function sync(dev: Device, opts: SyncOpts = {}): Promise<Run> {
   const result = await runSync(
     dev.ports(),
     settings,
-    runContext(dev.vaultId, trigger),
+    { ...runContext(dev.vaultId, trigger), updatedElsewhere: opts.updatedElsewhere },
     {
       dryRun: opts.dryRun ?? false,
       allowGuardOverride: opts.allowGuardOverride,

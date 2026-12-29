@@ -36,29 +36,28 @@ Every requirement has an identifier and names the tests (DESIGN.md section 16) t
 - **M3** `pull` MUST NOT write, overwrite or delete any remote object, and MUST NOT delete any
   local file. Its only local mutations are creating files and overwriting files (with S6).
   Test: T-PL-01, T-PL-05, T-SC-11, invariant I5.
-- **M4** `push` MUST NOT write, overwrite or delete any local file (trash included), and MUST NOT
-  delete any remote object. Its only remote mutations are creating and overwriting objects.
+- **M4** `push` MUST NOT write, overwrite or delete any local file, and MUST NOT delete any remote
+  object. Its only remote mutations are creating and overwriting objects. The only thing it may
+  write locally is a copy of a remote loser, in the trash (A2).
   Test: T-PL-01, T-PL-05, T-SC-11, invariant I5.
-- **M5** One-way modes are incremental. They MUST act on a key only when the source side has
-  something the target lacks. In detail:
+- **M5** In a one-way mode the source side is the master (AMENDMENTS-1.md, A21). After a run, every
+  file of the source that the skip rules let through is on the target with the same content, whatever
+  the target held. Two contents are the same when the equality check says so (DESIGN.md 4.4, A13).
+  In detail:
   - **M5.1** Source created, target absent: copy to target.
   - **M5.2** Source changed since base, target unchanged: overwrite target.
   - **M5.3** Both changed since base and contents differ (a conflict): the source wins. The
     conflict action setting MUST NOT be consulted in one-way modes. In `pull` the local loser goes
-    to the trash first (S6). In `push` the remote loser relies on bucket versioning (S6.3).
-  - **M5.4** `push` MUST NOT overwrite a remote object that has no base record on this device.
-    Created-on-both-sides keys with different contents are skipped with reason
-    `conflict_never_synced`. `pull` overwrites in this case (remote wins, local loser to trash),
-    because that is how a fresh device bootstraps (M7).
-  - **M5.5** File deleted on the target since the last sync, source unchanged: skip with reason
-    `target_delete_not_propagated`. The file is not re-created, and the base record is kept, so a
-    later `bidirectional` run propagates the deletion.
+    to the trash first (S6). In `push` a copy of the remote loser goes to the local trash (A2).
+  - **M5.4** Both sides have the key, there is no base record, and the contents differ: as M5.3.
+    `pull` is how a fresh device bootstraps (M7).
+  - **M5.5** File deleted on the target since the last sync, source unchanged: copy to target.
   - **M5.6** File deleted on the target since the last sync, source changed since base: copy to
     target (restore). The change wins over the deletion, as in `bidirectional`.
   - **M5.7** File deleted on the source since the last sync: skip, never delete. The base record
     is kept.
-  - **M5.8** Target changed, source unchanged: skip, nothing is pulled back. The base record is
-    kept.
+  - **M5.8** Target changed, source unchanged: overwrite the target when the contents differ, with
+    the loser as in M5.3. When they are equal, only the base record is written.
   Test: T-PL-01 (rows marked one-way), T-SC-11.
 - **M6** A one-way run MUST NOT update base records of keys it skipped. Test: T-PL-01, T-EX-07.
 - **M7** A fresh device MUST be able to bootstrap with `pull` (empty or default-only vault) and end
@@ -147,10 +146,10 @@ Owner requirements S1 to S9 are refined here. S10 and later are additions.
   - **S2.3** First-sync mode MUST NOT delete anything, on either side, in any mode. Test: T-PL-01,
     invariant I6.
   - **S2.4** In first-sync mode, when both sides have a key and the contents differ, the remote
-    MUST win in `bidirectional` and `pull`. `push` skips the key (M5.4). Test: T-PL-01, T-SC-04.
+    MUST win in `bidirectional` and `pull`. In `push` the local version wins (M5.4). Test: T-PL-01,
+    T-SC-04.
   - **S2.5** First-sync mode ends only when a run in that mode finishes with zero failed
-    operations, zero runtime skips, and no key left both present and different without a base
-    record (skips `conflict_never_synced`, `conflict_first_sync`). DESIGN.md section 9.7.
+    operations and zero runtime skips. DESIGN.md section 9.7.
     Test: T-EX-10, T-SC-13.
 - **S3 Listing errors abort.**
   - **S3.1** Any error or incompleteness in the remote or local listing MUST abort the run before
@@ -174,8 +173,10 @@ Owner requirements S1 to S9 are refined here. S10 and later are additions.
     persisted and MUST NOT apply to automatic runs. Test: T-SC-12.
 - **S5 Partial failure.**
   - **S5.1** The base record of a key MUST change only after the operation for that key
-    succeeded on the target. Failed and skipped keys keep their previous base record.
-    Test: T-EX-07, T-SIM-02.
+    succeeded on the target. Failed and skipped keys keep their previous base record. A mark in it is
+    no change: `pull` marks the record of a key just before it replaces the local file (A21), so that
+    an interruption cannot look like a deletion of that file.
+    Test: T-EX-07, T-SIM-02, T-SC-11.
   - **S5.2** A re-run after a partial failure MUST converge without spurious conflicts.
     Test: T-SIM-02.
   - **S5.3** If any creation or overwrite in a run failed or was skipped at runtime (state
@@ -187,9 +188,10 @@ Owner requirements S1 to S9 are refined here. S10 and later are additions.
     `obsidian` means the vault `.trash` folder. `system` means the OS trash, falling back to
     `.trash` where no OS trash exists (mobile). Test: T-EX-05, T-PL-03.
   - **S6.2** Every local deletion by the engine MUST go to the same trash. Test: T-EX-09.
-  - **S6.3** For the remote side, the engine relies on bucket versioning. Backblaze B2 keeps all
-    versions by default. The engine MUST warn when versioning is not `enabled` (RS7). The design
-    MUST document which rows overwrite a remote version this device never synced. Test: T-AD-12.
+  - **S6.3** A remote version that this device never synced MUST be copied to the local trash before
+    it is overwritten (A2). The design MUST document the rows that do this. For versions that were
+    synced before, the engine relies on bucket versioning, which Backblaze B2 always has.
+    Test: T-SC-11, T-SIM-02.
   - **S6.4** If the downloaded content equals the local content byte for byte, the engine MUST NOT
     write or trash the local file. Test: T-EX-06.
 - **S7** `<configDir>/plugins/<pluginId>/data.json` MUST never be listed for sync, uploaded,

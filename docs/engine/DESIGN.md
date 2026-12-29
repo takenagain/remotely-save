@@ -465,6 +465,8 @@ B2 and B3 in first-sync mode occur only after an incomplete first-sync run left 
 
 ### 6.3 Pull (remote to local)
 
+As changed by AMENDMENTS-1.md, A21: the bucket is the master.
+
 | Row | Base | L | R | eq | Action (normal and first-sync) | C |
 |---|---|---|---|---|---|---|
 | N1 | no | new | absent | – | `skip:local_only_in_pull` | no |
@@ -472,11 +474,12 @@ B2 and B3 in first-sync mode occur only after an incomplete first-sync run left 
 | N3 | no | new | new | yes | `adopt` | no |
 | N4 | no | new | new | no | `dn!`+trash (source wins; bootstrap, M5.4, M7) | yes |
 | B1 | yes | same | same | – | `noop` | no |
-| B2 | yes | chg | same | – | `skip:local_change_not_pushed` (M5.8) | no |
+| B2 | yes | chg | same | yes | `adopt` | no |
+| B2 | yes | chg | same | no | `dn!`+trash (source wins, M5.8) | yes |
 | B3 | yes | same | chg | – | `dn!` | yes |
 | B4 | yes | chg | chg | yes | `adopt` | no |
 | B5 | yes | chg | chg | no | `dn!`+trash (source wins, M5.3) | yes |
-| B6 | yes | del | same | – | `skip:target_delete_not_propagated` (M5.5) | no |
+| B6 | yes | del | same | – | `dn+` (restore, M5.5) | no |
 | B7 | yes | del | chg | – | `dn+` (restore, M5.6) | no |
 | B8 | yes | same | del | – | `skip:source_delete_not_propagated` (M5.7) | no |
 | B9 | yes | chg | del | – | `skip:source_delete_not_propagated` (M5.7) | no |
@@ -484,27 +487,31 @@ B2 and B3 in first-sync mode occur only after an incomplete first-sync run left 
 
 ### 6.4 Push (local to remote)
 
-| Row | Base | L | R | eq | Normal mode | C | First-sync mode | C |
-|---|---|---|---|---|---|---|---|---|
-| N1 | no | new | absent | – | `up+` | no | `up+` | no |
-| N2 | no | absent | new | – | `skip:remote_only_in_push` | no | same | no |
-| N3 | no | new | new | yes | `adopt` | no | `adopt` | no |
-| N4 | no | new | new | no | `skip:conflict_never_synced` (M5.4) | no | same | no |
-| B1 | yes | same | same | – | `noop` | no | `noop` | no |
-| B2 | yes | chg | same | – | `up!` | yes | `up!` | yes |
-| B3 | yes | same | chg | – | `skip:remote_change_not_pulled` (M5.8) | no | same | no |
-| B4 | yes | chg | chg | yes | `adopt` | no | `adopt` | no |
-| B5 | yes | chg | chg | no | `up!` (source wins, M5.3; remote loser in versioning) | yes | `skip:conflict_first_sync` | no |
-| B6 | yes | del | same | – | `skip:source_delete_not_propagated` (M5.7) | no | same | no |
-| B7 | yes | del | chg | – | `skip:source_delete_not_propagated` (M5.7) | no | same | no |
-| B8 | yes | same | del | – | `skip:target_delete_not_propagated` (M5.5) | no | same | no |
-| B9 | yes | chg | del | – | `up+` (restore, M5.6) | no | `up+` | no |
-| B10 | yes | del | del | – | `prune` | no | `prune` | no |
+As changed by AMENDMENTS-1.md, A21: this device is the master. "copy" is the copy of the remote loser
+in the local trash (A2).
+
+| Row | Base | L | R | eq | Action (normal and first-sync) | C |
+|---|---|---|---|---|---|---|
+| N1 | no | new | absent | – | `up+` | no |
+| N2 | no | absent | new | – | `skip:remote_only_in_push` | no |
+| N3 | no | new | new | yes | `adopt` | no |
+| N4 | no | new | new | no | `up!`+copy (source wins, M5.4) | yes |
+| B1 | yes | same | same | – | `noop` | no |
+| B2 | yes | chg | same | – | `up!` | yes |
+| B3 | yes | same | chg | yes | `adopt` | no |
+| B3 | yes | same | chg | no | `up!`+copy (source wins, M5.8) | yes |
+| B4 | yes | chg | chg | yes | `adopt` | no |
+| B5 | yes | chg | chg | no | `up!`+copy (source wins, M5.3) | yes |
+| B6 | yes | del | same | – | `skip:source_delete_not_propagated` (M5.7) | no |
+| B7 | yes | del | chg | – | `skip:source_delete_not_propagated` (M5.7) | no |
+| B8 | yes | same | del | – | `up+` (restore, M5.5) | no |
+| B9 | yes | chg | del | – | `up+` (restore, M5.6) | no |
+| B10 | yes | del | del | – | `prune` | no |
 
 ### 6.5 Rows that overwrite a remote version this device never synced (S6.3)
 
-These remote losers survive only through bucket versioning: bidirectional N4 and B5 when the
-local side wins, and push B5 in normal mode. Bidirectional B2 and push B2 overwrite a remote
+These remote losers get a copy in the local trash (A2): bidirectional N4 and B5 when the local side
+wins, and push N4, B3 and B5. Bidirectional B2 and push B2 overwrite a remote
 version equal to the base. That version was synced, so a copy existed on this device before the
 local edit, and it remains in bucket versioning too. Remote deletions (B6) delete a version equal
 to the base, which is still in bucket versioning.
@@ -644,16 +651,10 @@ for a manual trigger it shows the progress of the running one, with a button tha
 
 A real run sets `meta.lastRunAtMs` and `meta.lastRunStatus`. It sets `firstSyncCompletedAtMs` if
 and only if the run was in first-sync mode, was not aborted or cancelled, and had zero failures
-and zero runtime skips (`*_changed_during_sync`, `probe_failed`), and no item was skipped with
-`conflict_never_synced` or `conflict_first_sync`. Other planned skips (the remaining one-way
-rows, `deferred_delete_first_sync`, skip rules) do not block completion.
-
-The two conflict skips must block completion. Otherwise a fresh device that runs `push` first
-would leave its differing defaults without a base, complete first-sync, and a later
-`bidirectional` run would resolve those keys with `keep_newer`. The local defaults would usually
-win and overwrite the other device's files, which S2 forbids. While a key stays in that state the
-device remains in first-sync mode, so the remote wins as soon as it runs `bidirectional` or
-`pull`.
+and zero runtime skips (`*_changed_during_sync`, `probe_failed`). Planned skips do not block
+completion. Since A21 no mode leaves a key without a base record when both sides have it, with two
+exceptions: a platform that does not keep the mtime of a downloaded file (section 17, item 2), and an
+upload whose response has no ETag (A9). The next run probes such a key again and adopts it.
 
 ## 10. Errors and retries
 
@@ -827,13 +828,19 @@ owner can delete it by hand.
 | Key | Type | Default | Range and normalisation | UI group |
 |---|---|---|---|---|
 | `syncDirection` | `"bidirectional" \| "pull" \| "push"` | `bidirectional` | legacy mapping (M8) | basic |
-| `syncConfigDir` | boolean | `false` | | basic |
+| `syncConfigDir` | boolean | `true` | | advanced |
 | `conflictAction` | `"keep_newer" \| "keep_larger"` | `keep_newer` | `smart_conflict` and unknown values map to `keep_newer` | advanced |
 | `concurrency` | integer | `5` | clamp to 1–20, non-numbers give 5 | advanced |
 | `protectModifyPercentage` | number | `10` | clamp to 0–100, non-numbers give 10 | advanced |
-| `ignorePaths` | string[] | `[]` | one regex per entry, blank entries ignored | advanced |
+| `ignorePaths` | string[] | `["^\\.smart-env/multi/"]` | one regex per entry, blank entries ignored | advanced |
 | `skipSizeLargerThan` | number (bytes) | `-1` (off) | values ≤ 0 mean off | advanced |
-| `deleteToWhere` | `"system" \| "obsidian"` | `system` | unknown values give `system` | advanced |
+| `deleteToWhere` | `"system" \| "obsidian"` | `obsidian` | unknown values give `system` | advanced |
+| `syncHiddenFolders` | string[] | `[".smart-env"]` | names in the vault folder that start with a dot | advanced |
+
+These are the defaults of a new device since version 0.8.0. `DEFAULTS_BEFORE_0_8` in
+`settingsModel.ts` holds the older ones: a key that is missing in the settings file of an older version
+gets its value from there, and settings links leave out what is equal to them. Neither an update nor a
+link may change what a device syncs. The older values must never change.
 
 ### 14.2 Remote and plugin-shell settings (not read by the engine core)
 
@@ -850,7 +857,7 @@ owner can delete it by hand.
 | `s3.reverseProxyNoSignUrl` | string | `""` | advanced | adapter (transport) |
 | `encryptionMethod` | `"rclone-base64"` | `rclone-base64` | advanced | adapter, identity. Any stored value is normalised to `rclone-base64` (settingsModel.ts). |
 | `autoRunEveryMilliseconds` | number | `-1` | basic | plugin |
-| `initRunAfterMilliseconds` | number | `-1` | basic | plugin |
+| `initRunAfterMilliseconds` | number | `10000` | basic | plugin |
 | `syncOnSaveAfterMilliseconds` | number | `-1` | basic | plugin |
 | `enableStatusBarInfo` | boolean | `true` | advanced | plugin |
 | `enableMobileStatusBar` | boolean | `false` | advanced | plugin |
@@ -1012,8 +1019,8 @@ Executor:
 - **T-EX-09** Folder clean-up: a folder emptied by `rm-L` is removed, recursively upward. Folders
   with other content, the vault root and `configDir` stay. No clean-up in pull and push. Trash
   destination as configured.
-- **T-EX-10** First-sync completion only with zero failures, zero runtime skips and zero
-  `conflict_never_synced` / `conflict_first_sync` skips. Other planned skips do not block.
+- **T-EX-10** First-sync completion only with zero failures and zero runtime skips. Planned skips do
+  not block.
 - **T-EX-11** Dry run: zero mutating port calls, history untouched. Its plan deep-equals the plan
   of a real run started from the same state. The plan is JSON-serialisable. `skipped` lists every
   listed key not planned, with its reason and sides (K8).
@@ -1092,15 +1099,13 @@ available, else a stub cipher):
   uploaded by the next run.
 - **T-SC-11** One-way end to end: for every row of sections 6.3 and 6.4, build the state, run, and
   assert the resulting files on both sides, the trash, and the untouched base where specified.
-  Then run bidirectional and assert that the deferred effects happen (for example a pull-skipped
-  local deletion propagates).
+  Then run bidirectional and assert that the deferred effects happen (for example, a local deletion
+  that push skipped is carried out in the bucket).
 - **T-SC-12** Guard trip at `p=10` with 400 of 3,625 local deletions: abort, zero mutations, guard
   numbers in the result. A manual override run executes. An automatic run with override set is
   refused.
 - **T-SC-13** Fresh device runs `push` first, with differing `.obsidian/app.json` on both sides:
-  the key is skipped (`conflict_never_synced`), first-sync does not complete, and the remote bytes
-  are unchanged. A following `bidirectional` run is still first-sync: the remote wins and the local
-  default goes to the trash.
+  the local version replaces the remote one, whose copy goes to the local trash.
 
 ### 16.4 Randomised multi-device simulation (T-SIM-01)
 
@@ -1139,7 +1144,7 @@ Invariants (checked after every sync; I2 and I3 at the end and after quiet perio
 - **I4 Base consistency**: after a successful bidirectional run, every base record matches the
   current local stat and remote token of its key.
 - **I5 One-way discipline**: pull makes zero remote mutations and zero local deletions. Push makes
-  zero local mutations (trash included) and zero remote deletions.
+  zero remote deletions and zero local mutations, except the copies of remote losers in the trash (A2).
 - **I6 First-sync discipline**: a run in first-sync mode makes zero deletions on either side.
 - **I7 Determinism**: rerunning the same seed gives an identical action log and identical final
   state.
@@ -1197,13 +1202,13 @@ result (order independence within groups).
 ## 18. Behaviour differences visible to users of the old plugin
 
 1. One-way modes never delete. The old `*_and_delete_only` modes become plain pull or push.
-2. One-way conflicts: the source wins and `conflictAction` is ignored. Push never overwrites a
-   remote file this device never synced. Deletions on the target are not undone, and deletions on
-   the source are not propagated.
+2. One-way modes: the source always wins and `conflictAction` is ignored. Files that were deleted on
+   the target come back, and deletions on the source are not propagated.
 3. The first run after the upgrade, and after any change of endpoint, bucket, prefix or
    encryption, is a first sync: no deletions, remote wins on difference (local copy to the trash).
    Unsynced deletions come back.
-4. Conflict losers on the local side go to the trash. Remote losers rely on B2 versioning.
+4. Conflict losers on the local side go to the trash. Remote losers that this device never synced are
+   copied to the local trash before they are overwritten (A2).
 5. Empty folders are never synced. Folder-marker objects are neither created nor removed.
    Folders emptied by synced deletions are removed locally.
 6. Underscore items are always synced; `syncUnderscoreItems`, `onlyAllowPaths`, `syncBookmarks`,

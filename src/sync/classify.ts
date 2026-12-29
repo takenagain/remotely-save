@@ -12,6 +12,7 @@ import type {
   LocalFile,
   RemoteFile,
   SideState,
+  SyncMode,
 } from "./types";
 
 export const localStateOf = (
@@ -80,13 +81,22 @@ export const rowOf = (s: KeyState): DecisionRow => {
   return R === "unchanged" ? "B6" : R === "changed" ? "B7" : "B10";
 };
 
-/** Rows whose action depends on the equality probe. */
-export const needsEquality = (s: KeyState): boolean => {
+/**
+ * Rows whose action depends on the equality probe. A21: before a one-way mode overwrites a file
+ * that only its target side changed, it looks whether the content is another one at all. Obsidian
+ * and plugins write their settings files again at each start, often with the same content.
+ */
+export const needsEquality = (s: KeyState, mode: SyncMode): boolean => {
   if (s.treat === "presence") {
     return false;
   }
   const r = rowOf(s);
-  return r === "N3" || r === "B4";
+  return (
+    r === "N3" ||
+    r === "B4" ||
+    (mode === "pull" && r === "B2") ||
+    (mode === "push" && r === "B3")
+  );
 };
 
 /** Fallback change token for objects listed without an ETag (DESIGN.md 4.2). */

@@ -22,7 +22,7 @@
 
    **Usually minio instances may need "S3 URL style"="Path style".** This setting is in the **Advanced** section, in the group **S3 request options**. Its default is "Virtual-hosted style".
 
-6. Click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab.
+6. Click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab, and **Save changes** next to it.
 7. Sync!
    ![](./minio_sync_success.png)
 

@@ -62,9 +62,8 @@ of the keys in the base survive the skip rules and are present (`remote_mostly_m
 or `local_mostly_missing_with_history`). Only applies when the base has at least 20 records.
 
 ## A6. One-way modes never set up a later deletion [7]
-When a one-way mode skips a deletion on its target side (pull B6: deleted locally, remote unchanged;
-push B8: deleted remotely, local unchanged), it prunes that key's base record. A later
-bidirectional run then sees the surviving side as new and copies it back instead of deleting it.
+Replaced by A21: a file that is gone from the target side of a one-way mode (pull B6, push B8) is
+copied there again in the same run.
 
 ## A7. Probe results persist; probe failures are per key [8]
 A key that a probe proves equal is adopted (base written) immediately, not at the end of the run.
@@ -233,8 +232,7 @@ the other device, on both sides. Obsidian does the same with its list of enabled
   device. The plugin names the program files of the plugins in BRAT's list. When such a file is on
   both sides, it is adopted without a look at the content. When it is new on one side, it is
   copied. When it is gone from one side, it is deleted on the other, also when it was changed there
-  (rows B7 and B9 become B6 and B8). This holds in every mode: a one-way sync would otherwise undo
-  each update.
+  (rows B7 and B9 become B6 and B8). This holds in the bidirectional mode only (A21).
   A bucket can so hold an old version for a long time: a new device gets it first, and then BRAT
   updates it.
 - **After a sync** the plugin adds what has changed on the disk to the list of enabled plugins and to
@@ -243,7 +241,35 @@ the other device, on both sides. Obsidian does the same with its list of enabled
   plugin that was turned on a moment ago is not on the disk yet. A plugin that came with the sync, or
   was turned on or off elsewhere, starts or stops with the next start of Obsidian.
 
+## A21. In a one-way mode the source side is the master
+On a new device, Obsidian writes its settings files before the first sync, and again at every start.
+A pull took them as "changed on this device" (B2) and left them alone, and the files of the bucket
+never arrived. "Which version wins" is a question for the bidirectional mode only. So:
+
+- **Pull**: after a run, every file of the bucket that the skip rules let through is on the device
+  with the content of the bucket. **Push**: the other way round. Dates, sizes, base records and the conflict action do not matter. The
+  tables 6.3 and 6.4 show the rows. What changed: N4 in push, B2 and B6 in pull, B3 and B8 in push.
+- **Equal content is adopted.** When only the target side changed (pull B2, push B3), the equality
+  probe runs first, because Obsidian and many plugins write a settings file again without a change.
+  Nothing is transferred then, nothing goes to the trash, and the guard does not count it.
+- **Nothing is deleted** (M3, M4). A file that only the target has stays there: its skip reasons are
+  `local_only_in_pull`, `remote_only_in_push` and `source_delete_not_propagated`.
+- **The replaced version goes to the trash of the device** when it was not synced: the local file in
+  pull (S6), a copy of the bucket's version in push (A2, now also for B3).
+- **An interrupted pull is no deletion.** Between moving the old file aside and renaming the new one
+  (A1, steps 3 and 4) the file is missing. When its version in the bucket is the one of the base record
+  (B2), or does not count (A20, "presence"), the next bidirectional run would take that for a local
+  deletion and delete the file in the bucket. So pull marks the base record just before step 3
+  (`replacing`), and the new record after step 5 has no mark. A run ignores a marked record whose file
+  is missing: the file is only in the bucket then (N2) and is downloaded. While the file is there, a
+  marked record counts like any other.
+- **`updatedElsewhere` (A20) does not apply.** The program files of the plugins in BRAT's list are
+  copied like all others. If BRAT has a newer version than the source, it installs it again.
+- **A target that lost its files is filled again.** The stops of A5 and S3.3 look at the source side
+  only: an empty vault does not stop a pull, and an empty bucket does not stop a push.
+- **The guard (S4) stays.** It counts overwritten files, also in one-way modes.
+
 ## Not adopted
 - [5] A rolling multi-run deletion budget. Local deletions go to the trash, which Obsidian does not
-  empty on its own, so a slow loss stays recoverable. Revisit if deletion to the system trash
-  becomes the default.
+  empty on its own, so a slow loss stays recoverable. Since version 0.8.0 Obsidian's `.trash` folder is
+  also the default of the plugin.

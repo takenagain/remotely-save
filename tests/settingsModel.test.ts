@@ -1,8 +1,10 @@
 import { strict as assert } from "assert";
 
 import {
+  DEFAULTS_BEFORE_0_8,
   DEFAULT_SETTINGS,
   asHiddenFolderList,
+  hasRemote,
   normalizeSettings,
   toEngineSettings,
 } from "../src/settingsModel";
@@ -57,15 +59,52 @@ const makeLegacySettings = () => ({
 describe("Settings model: normalizeSettings", () => {
   it("returns the defaults for empty or broken input", () => {
     for (const raw of [undefined, null, 3, "x", [], {}]) {
-      const res = normalizeSettings(raw);
-      assert.equal(res.serviceType, "s3");
-      assert.equal(res.syncDirection, "bidirectional");
-      assert.equal(res.conflictAction, "keep_newer");
-      assert.equal(res.password, "");
-      assert.equal(res.encryptionMethod, "rclone-base64");
-      assert.deepEqual(res.s3, DEFAULT_SETTINGS.s3);
-      assert.deepEqual(res.ignorePaths, []);
+      assert.deepEqual(normalizeSettings(raw), DEFAULT_SETTINGS);
     }
+  });
+
+  it("a new device syncs the config folder, deletes to .trash and syncs after start-up", () => {
+    const d = normalizeSettings(null);
+    assert.equal(d.syncConfigDir, true);
+    assert.equal(d.deleteToWhere, "obsidian");
+    assert.equal(d.initRunAfterMilliseconds, 10000);
+    assert.deepEqual(d.ignorePaths, ["^\\.smart-env/multi/"]);
+    assert.deepEqual(d.syncHiddenFolders, [".smart-env"]);
+    assert.equal(d.syncDirection, "bidirectional");
+  });
+
+  it("an update changes nothing: what older settings lack keeps its older default", () => {
+    const old = normalizeSettings({ s3: { s3BucketName: "fake-bucket" } });
+    assert.equal(old.syncConfigDir, false);
+    assert.equal(old.deleteToWhere, "system");
+    assert.equal(old.initRunAfterMilliseconds, -1);
+    assert.deepEqual(old.ignorePaths, []);
+    assert.deepEqual(old.syncHiddenFolders, []);
+  });
+
+  it("what is switched off stays off", () => {
+    const off = {
+      syncConfigDir: false,
+      deleteToWhere: "system",
+      initRunAfterMilliseconds: -1,
+      ignorePaths: [],
+      syncHiddenFolders: [],
+    };
+    const res = normalizeSettings({ ...DEFAULT_SETTINGS, ...off }) as any;
+    for (const [key, value] of Object.entries(off)) {
+      assert.deepEqual(res[key], value, key);
+    }
+  });
+
+  it("the defaults are not shared: changing the settings does not change them", () => {
+    const res = normalizeSettings(null);
+    res.ignorePaths!.push("x");
+    res.syncHiddenFolders!.push(".x");
+    res.s3.s3Endpoint = "x";
+    assert.deepEqual(DEFAULT_SETTINGS.ignorePaths, ["^\\.smart-env/multi/"]);
+    assert.deepEqual(DEFAULT_SETTINGS.syncHiddenFolders, [".smart-env"]);
+    assert.equal(DEFAULT_SETTINGS.s3.s3Endpoint, "");
+    assert.deepEqual(DEFAULTS_BEFORE_0_8.ignorePaths, []);
   });
 
   it("tolerates legacy settings and normalises the known keys", () => {
@@ -125,11 +164,10 @@ describe("Settings model: normalizeSettings", () => {
     }
   });
 
-  it("applies the new defaults and clamps (DESIGN.md 14.1)", () => {
+  it("applies the defaults and clamps (DESIGN.md 14.1)", () => {
     const d = normalizeSettings({});
     assert.equal(d.protectModifyPercentage, 10);
     assert.equal(d.concurrency, 5);
-    assert.equal(d.syncConfigDir, false);
     assert.equal(normalizeSettings({ concurrency: 99 }).concurrency, 20);
     assert.equal(normalizeSettings({ concurrency: 0 }).concurrency, 1);
     assert.equal(normalizeSettings({ concurrency: "x" }).concurrency, 5);
@@ -164,6 +202,36 @@ describe("Settings model: normalizeSettings", () => {
       skipSizeLargerThan: -1,
       deleteToWhere: "system",
     });
+    assert.deepEqual(toEngineSettings(normalizeSettings(null)), {
+      ...e,
+      syncDirection: "bidirectional",
+      syncConfigDir: true,
+      ignorePaths: ["^\\.smart-env/multi/"],
+      syncHiddenFolders: [".smart-env"],
+      deleteToWhere: "obsidian",
+    });
+  });
+
+  it("knows whether a remote is set up at all", () => {
+    const s3 = {
+      s3Endpoint: "s3.example.invalid",
+      s3BucketName: "b",
+      s3KeySecretName: "my-key",
+    };
+    assert.equal(hasRemote(normalizeSettings({ s3 })), true);
+    for (const missing of Object.keys(s3)) {
+      for (const value of ["", "  "]) {
+        const incomplete = { s3: { ...s3, [missing]: value } };
+        assert.equal(hasRemote(normalizeSettings(incomplete)), false, missing);
+      }
+    }
+    assert.equal(hasRemote(normalizeSettings(null)), false);
+    // a key in an older form, which could not be moved into the keychain yet
+    const { s3KeySecretName, ...noKey } = s3;
+    for (const old of ["s3AccessKeyID", "s3AccessKeyIDSecretName"]) {
+      const settings = normalizeSettings({ s3: { ...noKey, [old]: "x" } });
+      assert.equal(hasRemote(settings), true, old);
+    }
   });
 
   it("keeps unknown and removed-service keys untouched", () => {
@@ -239,8 +307,7 @@ describe("Settings model: syncHiddenFolders", () => {
       [".smart-env", ".trash"]
     );
   });
-  it("defaults to none and reaches the engine settings", () => {
-    assert.deepEqual(normalizeSettings({}).syncHiddenFolders, []);
+  it("reaches the engine settings", () => {
     assert.deepEqual(
       toEngineSettings(normalizeSettings({ syncHiddenFolders: [".smart-env"] }))
         .syncHiddenFolders,

@@ -242,6 +242,11 @@ export interface BaseRecord {
   via: "upload" | "download" | "adopt";
   /** AMENDMENTS-1 A20: the content, of a file that is merged, as far as it is known. */
   text?: string;
+  /**
+   * AMENDMENTS-1 A21: a pull is replacing the file. The record that says this is gone once that has
+   * worked. Until then the file may be missing because the pull was stopped, not deleted.
+   */
+  replacing?: true;
 }
 
 export type BaseChange =
@@ -417,6 +422,7 @@ export interface LocalStore {
    * and a mismatch throws a SyncPortError of kind "precondition" (temp file removed). An existing
    * target is moved to the trash when `trashExisting` is true, otherwise deleted. Then the temp
    * file is renamed into place and the mtime set where the platform allows.
+   * `beforeReplace` runs after that check, just before the existing target is moved or deleted.
    */
   write(
     key: string,
@@ -426,6 +432,7 @@ export interface LocalStore {
       ctimeMs?: number;
       expect?: LocalFile | null;
       trashExisting?: boolean;
+      beforeReplace?: () => Promise<void>;
     }
   ): Promise<LocalFile>;
   /** Move to the trash selected by deleteToWhere ("system" falls back to vault .trash). */
@@ -635,12 +642,7 @@ export type PlanSkipReason =
   | "deferred_delete_first_sync"
   | "local_only_in_pull"
   | "remote_only_in_push"
-  | "local_change_not_pushed"
-  | "remote_change_not_pulled"
-  | "target_delete_not_propagated"
   | "source_delete_not_propagated"
-  | "conflict_never_synced"
-  | "conflict_first_sync"
   | "probe_failed"
   | "remote_changed_during_sync";
 

@@ -58,7 +58,11 @@ import {
   withResolvedSecrets,
 } from "./secrets";
 import { RemotelySaveSettingTab } from "./settings";
-import { normalizeSettings, toEngineSettings } from "./settingsModel";
+import {
+  hasRemote,
+  normalizeSettings,
+  toEngineSettings,
+} from "./settingsModel";
 import { ImportSettingsModal } from "./settingsTransfer";
 import { IdbHistoryStore } from "./sync/adapters/idbHistory";
 import { ObsidianLocalStore } from "./sync/adapters/obsidianLocal";
@@ -232,6 +236,9 @@ export default class RemotelySavePlugin extends Plugin {
       }
       return;
     }
+    if (!byUser && !hasRemote(this.settings)) {
+      return; // not set up yet
+    }
     const stop = new AbortController();
     const running: RunningSync = {
       source: triggerSource,
@@ -248,6 +255,8 @@ export default class RemotelySavePlugin extends Plugin {
     let letScreenSleep: (() => void) | undefined;
     const configDir = this.app.vault.configDir;
     const listsBefore = await readPluginLists(this.app);
+    // the settings can change while the sync runs
+    const engineSettings = toEngineSettings(this.settings);
 
     let remote: S3RemoteStore | undefined;
     let result: SyncResult | undefined;
@@ -267,9 +276,9 @@ export default class RemotelySavePlugin extends Plugin {
       const local = new ObsidianLocalStore(this.app.vault, {
         configDir,
         pluginId: this.manifest.id,
-        syncConfigDir: this.settings.syncConfigDir ?? false,
-        deleteToWhere: this.settings.deleteToWhere ?? "system",
-        syncHiddenFolders: toEngineSettings(this.settings).syncHiddenFolders,
+        syncConfigDir: engineSettings.syncConfigDir,
+        deleteToWhere: engineSettings.deleteToWhere,
+        syncHiddenFolders: engineSettings.syncHiddenFolders,
         mobile: Platform.isMobileApp,
       });
       result = await runSync(
@@ -280,7 +289,7 @@ export default class RemotelySavePlugin extends Plugin {
           clock: { now: () => Date.now() },
           hasher: webHasher,
         },
-        toEngineSettings(this.settings),
+        engineSettings,
         {
           vaultId: await this.getSyncVaultId(),
           configDir,
@@ -358,7 +367,7 @@ export default class RemotelySavePlugin extends Plugin {
     }
 
     // also after a sync that stopped halfway
-    if (this.settings.syncConfigDir) {
+    if (engineSettings.syncConfigDir) {
       try {
         await applyPluginLists(this.app, listsBefore);
       } catch (e) {
@@ -828,10 +837,10 @@ export default class RemotelySavePlugin extends Plugin {
    * for the S3 client and the sync engine. Throws SecretResolutionError when
    * no S3 key is set, or when a secret named in the settings cannot be read.
    */
-  getResolvedSettings(): RemotelySavePluginSettings {
+  getResolvedSettings(settings = this.settings): RemotelySavePluginSettings {
     const store = this.getSecretStore();
-    assertS3KeySet(this.settings, store);
-    return withResolvedSecrets(this.settings, store);
+    assertS3KeySet(settings, store);
+    return withResolvedSecrets(settings, store);
   }
 
   /**
@@ -909,14 +918,51 @@ export default class RemotelySavePlugin extends Plugin {
     }
   }
 
-  /** Applies a settings link, and puts the new settings to use at once. */
+  /** Saves new settings, and puts them to use at once. */
+  async changeSettings(next: RemotelySavePluginSettings) {
+    const before = this.settings;
+    this.settings = next;
+    try {
+      await this.saveSettings();
+    } catch (e) {
+      // not when something newer is in use by now
+      if (this.settings === next) {
+        this.settings = before;
+      }
+      throw e;
+    }
+    const isNew = (key: keyof RemotelySavePluginSettings) =>
+      next[key] !== before[key];
+    if (isNew("autoRunEveryMilliseconds")) {
+      this.enableAutoSyncIfSet();
+    }
+    if (isNew("syncOnSaveAfterMilliseconds")) {
+      this.toggleSyncOnSaveIfSet();
+    }
+    if (isNew("enableMobileStatusBar") && Platform.isMobile) {
+      if (next.enableMobileStatusBar) {
+        this.appContainerObserver = changeMobileStatusBar("enable");
+      } else {
+        changeMobileStatusBar("disable", this.appContainerObserver);
+        this.appContainerObserver?.disconnect();
+        this.appContainerObserver = undefined;
+      }
+    }
+    if (isNew("enableStatusBarInfo") && !Platform.isMobileApp) {
+      new Notice(this.i18n.t("settings_enablestatusbar_reloadrequired_notice"));
+    }
+  }
+
+  /** The settings as the user sees them: with the changes on the settings tab, saved or not. */
+  get shownSettings(): RemotelySavePluginSettings {
+    return this.settingTab?.editedSettings ?? this.settings;
+  }
+
+  /** Applies a settings link. */
   async importSettings(link: SettingsLinkContent) {
-    this.settings = applySettingsLink(this.settings, link);
-    await this.saveSettings();
-    this.enableAutoSyncIfSet();
-    this.toggleSyncOnSaveIfSet();
+    await this.changeSettings(applySettingsLink(this.settings, link));
     // A link can be opened while the settings are on the screen.
-    this.settingTab?.refresh();
+    this.settingTab?.showImported();
   }
 
   /**

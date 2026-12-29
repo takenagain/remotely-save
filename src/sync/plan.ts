@@ -145,7 +145,7 @@ const sourceWins = (
   remoteSize: s.remote!.plainSize,
 });
 
-/** One row of the decision tables 6.2 to 6.4. `eq` is only read for N3/N4/B4/B5. */
+/** One row of the decision tables 6.2 to 6.4. `eq` is the answer of the equality probe, if any. */
 const decide = (
   row: DecisionRow,
   eq: boolean | undefined,
@@ -156,7 +156,7 @@ const decide = (
 ): Decision => {
   const both = row === "N3" || row === "B4";
   if (
-    (both && eq) ||
+    eq ||
     (s.treat === "presence" &&
       row !== "B1" &&
       s.local !== undefined &&
@@ -208,8 +208,9 @@ const decide = (
         return { action: "prune_base" };
     }
   }
+  // A21: in a one-way mode the source side is right, whatever the target holds. It deletes nothing.
   if (mode === "pull") {
-    if (both) {
+    if (both || row === "B2") {
       return {
         action: "download_overwrite",
         conflict: sourceWins(s, probe, "remote", "source_wins"),
@@ -222,16 +223,9 @@ const decide = (
         return { action: "download_create" };
       case "B1":
         return { action: "noop" };
-      case "B2":
-        return skip("local_change_not_pushed");
       case "B3":
         return { action: "download_overwrite" };
       case "B6":
-        // A6: the base goes, so a later bidirectional run copies the file back
-        return {
-          action: "prune_base",
-          skipReason: "target_delete_not_propagated",
-        };
       case "B7":
         return { action: "download_create" };
       case "B8":
@@ -242,10 +236,7 @@ const decide = (
     }
   }
   // push
-  if (row === "N3") {
-    return skip("conflict_never_synced");
-  }
-  if (row === "B4") {
+  if (both || row === "B3") {
     return {
       action: "upload_overwrite",
       conflict: sourceWins(s, probe, "local", "source_wins"),
@@ -260,17 +251,10 @@ const decide = (
       return { action: "noop" };
     case "B2":
       return { action: "upload_overwrite" };
-    case "B3":
-      return skip("remote_change_not_pulled");
     case "B6":
     case "B7":
       return skip("source_delete_not_propagated");
     case "B8":
-      // A6: the base goes, so a later bidirectional run copies the file back
-      return {
-        action: "prune_base",
-        skipReason: "target_delete_not_propagated",
-      };
     case "B9":
       return { action: "upload_create" };
     default:
@@ -291,7 +275,7 @@ export const approvalOf = (missing: MissingEvaluation): ApprovedMissing => ({
 export const judgeMissing = (
   input: Pick<
     PlannerInput,
-    "keys" | "skipped" | "baseRecordCount" | "approvedMissing"
+    "mode" | "keys" | "skipped" | "baseRecordCount" | "approvedMissing"
   >
 ): { missing: MissingEvaluation; abort?: AbortReason } => {
   const { keys } = input;
@@ -323,15 +307,19 @@ export const judgeMissing = (
     remote: missingOn("remote", baseRemote),
     local: missingOn("local", baseLocal),
   };
+  // A21: a one-way mode deletes nothing, and it is there to fill its target again.
+  const matters = (side: "remote" | "local") =>
+    input.mode !== (side === "local" ? "pull" : "push");
   // A18: an approval covers what the user was shown. More missing files than that ask again.
   const stops = (side: "remote" | "local") =>
+    matters(side) &&
     missing[side].mostly &&
     !(missing[side].missing <= (input.approvedMissing?.[side] ?? -1));
 
   let abort: AbortReason | undefined;
-  if (n > 0 && remoteFiles === 0) {
+  if (n > 0 && remoteFiles === 0 && matters("remote")) {
     abort = "remote_empty_with_history";
-  } else if (n > 0 && localFiles === 0) {
+  } else if (n > 0 && localFiles === 0 && matters("local")) {
     abort = "local_empty_with_history";
   } else if (stops("remote")) {
     abort = "remote_mostly_missing_with_history";
@@ -360,7 +348,7 @@ export const plan: PlanFn = (input) => {
       decision = skip("probe_failed");
     } else if (probe?.remoteChanged) {
       decision = skip("remote_changed_during_sync");
-    } else if (needsEquality(s) && probe?.equal === undefined) {
+    } else if (needsEquality(s, input.mode) && probe?.equal === undefined) {
       // an equality probe is required for this row but did not run
       decision = skip("probe_failed");
     } else {
@@ -370,7 +358,7 @@ export const plan: PlanFn = (input) => {
       if (probe?.remotePresent) {
         remoteInconsistent = true;
       }
-      eq = needsEquality(s) ? probe!.equal : undefined;
+      eq = needsEquality(s, input.mode) ? probe!.equal : undefined;
       decision = decide(
         baseRow,
         eq,

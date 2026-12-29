@@ -13,6 +13,7 @@ import {
 } from "../src/importExport";
 import { DEFAULT_SECRET_NAMES } from "../src/secrets";
 import {
+  DEFAULTS_BEFORE_0_8,
   DEFAULT_S3_CONFIG,
   DEFAULT_SETTINGS,
   normalizeSettings,
@@ -104,17 +105,17 @@ describe("Settings links: what is copied", () => {
       },
       syncDirection: "pull",
       autoRunEveryMilliseconds: 300000,
-      initRunAfterMilliseconds: 10000,
+      initRunAfterMilliseconds: 30000,
       syncOnSaveAfterMilliseconds: 1000,
       enableStatusBarInfo: false,
       conflictAction: "keep_larger",
       protectModifyPercentage: 33,
-      deleteToWhere: "obsidian",
+      deleteToWhere: "system",
       concurrency: 3,
       skipSizeLargerThan: 5000000,
       ignorePaths: ["^Archive/", "\\.mp4$"],
-      syncHiddenFolders: [".smart-env"],
-      syncConfigDir: true,
+      syncHiddenFolders: [".other"],
+      syncConfigDir: false,
     });
     const newDevice = normalizeSettings({});
     const to = transfer(from, newDevice);
@@ -151,6 +152,67 @@ describe("Settings links: what is copied", () => {
     const copy = JSON.stringify(before);
     transfer(normalizeSettings({}), before);
     assert.equal(JSON.stringify(before), copy);
+  });
+});
+
+describe("Settings links: defaults that changed in 0.8.0", () => {
+  // A link leaves out what has its default value, and both sides have to mean the same by that.
+  const older = {
+    deleteToWhere: "system",
+    syncConfigDir: false,
+    ignorePaths: [],
+    syncHiddenFolders: [],
+    initRunAfterMilliseconds: -1,
+  };
+  const newer = {
+    deleteToWhere: "obsidian",
+    syncConfigDir: true,
+    ignorePaths: ["^\\.smart-env/multi/"],
+    syncHiddenFolders: [".smart-env"],
+    initRunAfterMilliseconds: 10000,
+  };
+  const pick = (s: RemotelySavePluginSettings) =>
+    Object.fromEntries(Object.keys(older).map((key) => [key, (s as any)[key]]));
+
+  it("a link of an older version switches off what was off there", () => {
+    const link = `obsidian://remotely-save?func=settings&v=3&from=A&s=${Buffer.from(
+      JSON.stringify({ s3: connection })
+    ).toString("base64url")}`;
+    assert.deepEqual(
+      pick(applySettingsLink(normalizeSettings(null), parse(link))),
+      older
+    );
+  });
+
+  it("a link carries the new defaults, for an older version does not know them", () => {
+    const { data } = parse(buildSettingsLink(normalizeSettings(null), "A"));
+    assert.deepEqual(data, newer);
+  });
+
+  it("arrive as they are on both kinds of device", () => {
+    const oldDevice = normalizeSettings({ s3: connection });
+    const newDevice = normalizeSettings(null);
+    assert.deepEqual(pick(transfer(oldDevice, newDevice)), older);
+    assert.deepEqual(pick(transfer(newDevice, oldDevice)), newer);
+  });
+
+  it("the defaults a link refers to never change", () => {
+    assert.deepEqual(
+      Object.fromEntries(
+        TRANSFERABLE_KEYS.map((key) => [key, DEFAULTS_BEFORE_0_8[key]])
+      ),
+      {
+        ...older,
+        syncDirection: "bidirectional",
+        autoRunEveryMilliseconds: -1,
+        syncOnSaveAfterMilliseconds: -1,
+        enableStatusBarInfo: true,
+        conflictAction: "keep_newer",
+        protectModifyPercentage: 10,
+        concurrency: 5,
+        skipSizeLargerThan: -1,
+      }
+    );
   });
 });
 
@@ -217,9 +279,8 @@ describe("Settings links: secrets", () => {
       )}`,
     ];
     for (const link of links) {
-      const newDevice = applySettingsLink(normalizeSettings({}), parse(link));
       assert.deepEqual(
-        newDevice,
+        applySettingsLink(DEFAULTS_BEFORE_0_8, parse(link)),
         normalizeSettings({
           s3: connection,
           passwordSecretName: DEFAULT_SECRET_NAMES.password,

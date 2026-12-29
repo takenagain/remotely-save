@@ -175,8 +175,10 @@ export interface PathListOptions {
   describeError: (error: string) => string;
   /** A line under the list about all entries together. */
   summarize?: (checks: PathEntryCheck[], total: number) => string;
-  /** Saves the entries, in order, without empty ones. */
-  save: (values: string[]) => Promise<void>;
+  /** Gets the entries, in order and without empty ones, whenever they change. */
+  onChange: (values: string[]) => void;
+  /** Called when an entry is complete: its field is left, or it is removed. */
+  onEntered?: () => void;
 }
 
 interface Row {
@@ -188,14 +190,8 @@ interface Row {
   check: PathEntryCheck;
 }
 
-/**
- * Entries are checked while typing, but saved only when a field is left (or
- * with Enter): an automatic sync must not run with a half-typed expression,
- * which could match far more than intended.
- */
 export class PathListEditor {
   private rows: Row[] = [];
-  private saved: string[];
   private readonly listEl: HTMLElement;
   private readonly summaryEl: HTMLElement;
   private recheckTimer?: number;
@@ -205,7 +201,6 @@ export class PathListEditor {
     private readonly options: PathListOptions
   ) {
     const { values, index, addText, label } = options;
-    this.saved = [...values];
     const el = parent.createDiv({ cls: "remotely-save-path-list" });
     this.listEl = el.createDiv({
       cls: "remotely-save-path-rows",
@@ -224,26 +219,15 @@ export class PathListEditor {
     index.onUpdate(() => this.checkAll());
   }
 
-  /** Saves what is still being edited, for when the settings are closed. */
-  async flush() {
-    window.clearTimeout(this.recheckTimer);
-    await this.save();
+  private changed() {
+    this.options.onChange(
+      this.rows.map((r) => r.input.value.trim()).filter((x) => x !== "")
+    );
   }
 
-  private values(): string[] {
-    return this.rows.map((r) => r.input.value.trim()).filter((x) => x !== "");
-  }
-
-  private async save() {
-    const values = this.values();
-    if (
-      values.length === this.saved.length &&
-      values.every((v, i) => v === this.saved[i])
-    ) {
-      return;
-    }
-    this.saved = values;
-    await this.options.save(values);
+  private entered() {
+    this.changed();
+    this.options.onEntered?.();
   }
 
   private addRow(value: string, after?: Row): Row {
@@ -272,12 +256,13 @@ export class PathListEditor {
       .setTooltip(t("pathlist_remove"))
       .onClick(() => {
         this.removeRow(row);
-        void this.save();
+        this.entered();
       });
     const errorEl = el.createDiv({ cls: "remotely-save-path-error" });
     const row: Row = { el, input, stateEl, countEl, errorEl, check: {} };
 
     input.addEventListener("input", () => {
+      this.changed();
       // the syntax at once, the files after a short pause
       this.checkRow(row, undefined);
       window.clearTimeout(this.recheckTimer);
@@ -286,7 +271,7 @@ export class PathListEditor {
         RECHECK_DELAY_MS
       );
     });
-    input.addEventListener("change", () => void this.save());
+    input.addEventListener("change", () => this.entered());
     input.addEventListener("blur", () => {
       if (input.value.trim() === "") {
         this.removeRow(row);
@@ -296,9 +281,7 @@ export class PathListEditor {
       if (evt.key === "Enter" && !evt.isComposing) {
         evt.preventDefault();
         if (input.value.trim() !== "") {
-          // leaves this field, which saves it
           this.addRow("", row).input.focus();
-          void this.save();
         }
       }
     });
@@ -320,7 +303,7 @@ export class PathListEditor {
       }
       last.input.focus();
       this.checkAll();
-      void this.save();
+      this.entered();
     });
 
     const at = after === undefined ? -1 : this.rows.indexOf(after);

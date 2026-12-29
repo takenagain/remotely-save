@@ -456,6 +456,9 @@ const runLocked = async (
 
   // Planning: skip rules, classification, probe selection.
   phase("planning");
+  // A21: a file that is missing because a pull was stopped while it replaced it is not a deleted one
+  const here = new Set(localListing.files.map((f) => f.key));
+  base = base.filter((r) => !r.replacing || here.has(r.key));
   const filtered = applySkipRules({
     settings: {
       syncConfigDir: settings.syncConfigDir,
@@ -484,28 +487,31 @@ const runLocked = async (
     });
   }
   const keys = classify(filtered);
-  setTreatment(keys, ctx.configDir, ctx.updatedElsewhere ?? []);
-  // A20: what the merged files held at their last sync. A record from before this rule has no
-  // text; an unchanged file still tells it.
-  const baseTexts = new Map<string, string>();
+  // A21: a one-way mode copies every file, also those that something else keeps up to date
+  setTreatment(
+    keys,
+    ctx.configDir,
+    mode === "bidirectional" ? (ctx.updatedElsewhere ?? []) : []
+  );
+  // A20: the records of the merged files hold what was in them at their last sync. A record from
+  // before this rule has no text; an unchanged file still tells it.
   for (const s of keys) {
-    if (s.treat !== "merge" || s.base === undefined) {
-      continue;
-    }
-    let text = s.base.text;
-    if (text === undefined && real && s.localState === "unchanged") {
-      text = await readListed(local, s.local!);
+    if (
+      real &&
+      s.treat === "merge" &&
+      s.base !== undefined &&
+      s.base.text === undefined &&
+      s.localState === "unchanged"
+    ) {
+      const text = await readListed(local, s.local!);
       if (text !== undefined) {
-        await history.apply(ctx.vaultId, [
-          { kind: "upsert", record: { ...s.base, text } },
-        ]);
+        s.base = { ...s.base, text };
+        await history.apply(ctx.vaultId, [{ kind: "upsert", record: s.base }]);
       }
-    }
-    if (text !== undefined) {
-      baseTexts.set(s.key, text);
     }
   }
   const missingInput = {
+    mode,
     keys,
     skipped: filtered.skipped,
     baseRecordCount: base.length,
@@ -577,7 +583,6 @@ const runLocked = async (
     return abort("cancelled");
   }
   const thePlan: SyncPlan = plan({
-    mode,
     firstSync: result.firstSync,
     conflictAction,
     protectModifyPercentage: settings.protectModifyPercentage,
@@ -681,7 +686,7 @@ const runLocked = async (
     conditionalWrites: caps.conditionalWrites,
     prunedKeys,
     adoptedKeys,
-    baseTexts,
+    baseRecords: new Map(keys.map((s) => [s.key, s.base])),
     signal,
     callbacks,
     onActivity: watchdog.touch,

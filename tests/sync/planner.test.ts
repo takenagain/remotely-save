@@ -7,8 +7,8 @@
  * The decision tables below are a transcription of DESIGN.md 6.2, 6.3 and 6.4 as amended by
  * docs/engine/AMENDMENTS-1.md: A8 (no global first-sync flag: rows N1 to N4 are the per-key
  * "first sync", rows B1 to B10 always use normal behaviour, bidirectional N4 always lets the remote
- * win), A6 (one-way modes prune the base on a skipped target-side deletion), A5 (mostly-missing
- * aborts) and A9 (ETag normalisation).
+ * win), A21 (in a one-way mode the source always wins, and brings back what the target lost), A5
+ * (mostly-missing aborts) and A9 (ETag normalisation).
  */
 import { strict as assert } from "assert";
 import { classify } from "../../src/sync/classify";
@@ -134,6 +134,10 @@ function rowState(
     probe = { key, equal: spec.eq, clientMtimeMs: R_CLIENT };
     if (spec.eq) probe.equalBy = "bytes";
   }
+  if ((mode === "pull" && row === "B2") || (mode === "push" && row === "B3")) {
+    // A21: the change of the target side is compared before it is overwritten
+    probe = { key, equal: false, clientMtimeMs: R_CLIENT };
+  }
   if (mode === "bidirectional") {
     // A8: B rows always use normal behaviour, so B6/B8 always get an absence confirmation.
     if (row === "B6") probe = { key, localPresent: false };
@@ -216,7 +220,7 @@ const GROUP: Record<PlanAction, ExecGroup | undefined> = {
 const COUNTED = new Set<PlanAction>(["upload_overwrite", "download_overwrite", "delete_remote", "delete_local"]);
 
 // ---------------------------------------------------------------------------
-// Decision tables (transcription of DESIGN.md 6.2 to 6.4, amended by A6 and A8)
+// Decision tables (transcription of DESIGN.md 6.2 to 6.4, amended by A8 and A21)
 // ---------------------------------------------------------------------------
 
 interface Exp {
@@ -224,8 +228,6 @@ interface Exp {
   counted: boolean;
   trash?: boolean;
   skip?: PlanSkipReason;
-  /** A6: a skipped target-side deletion that prunes the base. */
-  prunesBase?: boolean;
   conflict?: { winner: "local" | "remote"; rule?: ConflictInfo["rule"] };
 }
 
@@ -239,12 +241,6 @@ const DN_O: Exp = { action: "download_overwrite", counted: true };
 const RM_R: Exp = { action: "delete_remote", counted: true };
 const RM_L: Exp = { action: "delete_local", counted: true };
 const skip = (reason: PlanSkipReason): Exp => ({ action: "skip", counted: false, skip: reason });
-const SKIP_TARGET_DELETE_PRUNE: Exp = {
-  action: "skip",
-  counted: false,
-  skip: "target_delete_not_propagated",
-  prunesBase: true,
-};
 // A8: bidirectional N4 always lets the remote win, the local loser goes to the trash.
 // SPEC-AMBIGUITY: the ConflictInfo rule name for this case after A8 ("first_sync_remote" in
 // DESIGN.md 7) is not restated by the amendment; only the winner is asserted.
@@ -259,6 +255,11 @@ const DN_O_TRASH_SOURCE: Exp = {
   counted: true,
   trash: true,
   conflict: { winner: "remote", rule: "source_wins" },
+};
+const UP_O_SOURCE: Exp = {
+  action: "upload_overwrite",
+  counted: true,
+  conflict: { winner: "local", rule: "source_wins" },
 };
 const RESOLVE_LOCAL: Exp = {
   action: "upload_overwrite",
@@ -299,11 +300,11 @@ const PULL: Record<DecisionRow, TableEntry> = {
   N3: ADOPT,
   N4: DN_O_TRASH_SOURCE,
   B1: NOOP,
-  B2: skip("local_change_not_pushed"),
+  B2: DN_O_TRASH_SOURCE,
   B3: DN_O,
   B4: ADOPT,
   B5: DN_O_TRASH_SOURCE,
-  B6: SKIP_TARGET_DELETE_PRUNE,
+  B6: DN_C,
   B7: DN_C,
   B8: skip("source_delete_not_propagated"),
   B9: skip("source_delete_not_propagated"),
@@ -314,15 +315,15 @@ const PUSH: Record<DecisionRow, TableEntry> = {
   N1: UP_C,
   N2: skip("remote_only_in_push"),
   N3: ADOPT,
-  N4: skip("conflict_never_synced"),
+  N4: UP_O_SOURCE,
   B1: NOOP,
   B2: UP_O,
-  B3: skip("remote_change_not_pulled"),
+  B3: UP_O_SOURCE,
   B4: ADOPT,
-  B5: { action: "upload_overwrite", counted: true, conflict: { winner: "local", rule: "source_wins" } },
+  B5: UP_O_SOURCE,
   B6: skip("source_delete_not_propagated"),
   B7: skip("source_delete_not_propagated"),
-  B8: SKIP_TARGET_DELETE_PRUNE,
+  B8: UP_C,
   B9: UP_C,
   B10: PRUNE,
 };
@@ -334,19 +335,6 @@ const TABLES: Record<SyncMode, Record<DecisionRow, TableEntry>> = {
 };
 
 function checkItem(it: PlanItem, ks: KeyState, exp: Exp, label: string): void {
-  if (exp.prunesBase) {
-    // SPEC-AMBIGUITY: A6 says the skipped target-side deletion "prunes that key's base record",
-    // but not whether the plan item is a skip (executor prunes) or a prune_base item. Both are
-    // accepted here; the scenario tests check that the base is really gone after the run.
-    assert.ok(
-      it.action === "prune_base" || (it.action === "skip" && it.skipReason === exp.skip),
-      `${label}: A6 prune of a skipped target deletion, got ${it.action}/${it.skipReason}`
-    );
-    assert.equal(it.guardCounted, false, `${label}: guardCounted`);
-    assert.equal(it.trashLocalFirst, false, `${label}: trashLocalFirst`);
-    assert.equal(it.group, GROUP[it.action], `${label}: execution group`);
-    return;
-  }
   assert.equal(it.action, exp.action, `${label}: action`);
   assert.equal(it.guardCounted, exp.counted, `${label}: guardCounted`);
   assert.equal(it.guardCounted, COUNTED.has(it.action), `${label}: counted flag matches the counted set`);
@@ -381,7 +369,7 @@ function checkItem(it: PlanItem, ks: KeyState, exp: Exp, label: string): void {
   }
 }
 
-describe("sync/planner: decision tables (T-PL-01, T-PL-03, A6, A8)", () => {
+describe("sync/planner: decision tables (T-PL-01, T-PL-03, A8, A21)", () => {
   for (const mode of ["bidirectional", "pull", "push"] as SyncMode[]) {
     describe(mode, () => {
       for (const row of ROWS) {
@@ -674,11 +662,12 @@ describe("sync/planner: property test (T-PL-05)", () => {
       const localShare = withBase.filter((k) => k.local).length / withBase.length;
       const remoteShare = withBase.filter((k) => k.remote).length / withBase.length;
       const big = withBase.length >= 20;
-      if (big && remoteShare < 0.5) {
+      // A21: the target side of a one-way mode does not stop it
+      if (big && remoteShare < 0.5 && mode !== "push") {
         assert.equal(p.abort, "remote_mostly_missing_with_history", label);
         continue;
       }
-      if (big && localShare < 0.5) {
+      if (big && localShare < 0.5 && mode !== "pull") {
         assert.equal(p.abort, "local_mostly_missing_with_history", label);
         continue;
       }
@@ -860,7 +849,11 @@ function mostlyMissing(side: "remote" | "local", n: number, present: number, mod
 
 describe("sync/planner: sanity aborts (T-PL-07, S3.3, A5)", () => {
   for (const mode of ["bidirectional", "pull", "push"] as SyncMode[]) {
-    it(`${mode}: empty remote with history aborts, override or not`, () => {
+    // A21: a one-way mode fills its target side again, so an empty target does not stop it.
+    const stopsAt = { remote: mode !== "push", local: mode !== "pull" };
+    const verb = (side: "remote" | "local") => (stopsAt[side] ? "aborts" : "does not abort (A21)");
+
+    it(`${mode}: empty remote with history ${verb("remote")}, override or not`, () => {
       for (const allowGuardOverride of [false, true]) {
         const keys = [
           rowState("B8", "a.md", mode).ks,
@@ -869,11 +862,11 @@ describe("sync/planner: sanity aborts (T-PL-07, S3.3, A5)", () => {
         ];
         const probes = { "a.md": { key: "a.md", remotePresent: false } };
         const p = plan(plannerInput(keys, probes, { mode, allowGuardOverride, protectModifyPercentage: 100 }));
-        assert.equal(p.abort, "remote_empty_with_history");
+        assert.equal(p.abort, stopsAt.remote ? "remote_empty_with_history" : undefined);
       }
     });
 
-    it(`${mode}: empty local with history aborts, override or not`, () => {
+    it(`${mode}: empty local with history ${verb("local")}, override or not`, () => {
       for (const allowGuardOverride of [false, true]) {
         const keys = [
           rowState("B6", "a.md", mode).ks,
@@ -882,16 +875,16 @@ describe("sync/planner: sanity aborts (T-PL-07, S3.3, A5)", () => {
         ];
         const probes = { "a.md": { key: "a.md", localPresent: false } };
         const p = plan(plannerInput(keys, probes, { mode, allowGuardOverride, protectModifyPercentage: 100 }));
-        assert.equal(p.abort, "local_empty_with_history");
+        assert.equal(p.abort, stopsAt.local ? "local_empty_with_history" : undefined);
       }
     });
 
     for (const side of ["remote", "local"] as const) {
-      it(`${mode}: A5 fewer than 50% of 20+ base keys present on the ${side} side aborts, override or not`, () => {
+      it(`${mode}: A5 fewer than 50% of 20+ base keys present on the ${side} side ${verb(side)}, override or not`, () => {
         for (const allowGuardOverride of [false, true]) {
           const { keys, probes } = mostlyMissing(side, 20, 9, mode);
           const p = plan(plannerInput(keys, probes, { mode, allowGuardOverride, protectModifyPercentage: 100 }));
-          assert.equal(p.abort, `${side}_mostly_missing_with_history`, `${side} 9/20`);
+          assert.equal(p.abort, stopsAt[side] ? `${side}_mostly_missing_with_history` : undefined, `${side} 9/20`);
         }
       });
 
@@ -1029,10 +1022,11 @@ describe("sync/probe: selectProbes (T-PR-01, A8)", () => {
         // signature still declares the parameter.
         const reqs = selectProbes(keys, mode, false, ca);
         const bidi = mode === "bidirectional";
+        const target = mode === "pull" ? ["r/B2.md"] : mode === "push" ? ["r/B3.md"] : [];
         assert.deepEqual(
           flagged(reqs, "equality"),
-          ["r/B4.md", "r/B5-unknown-size.md", "r/B5.md", "r/N3.md", "r/N4.md"],
-          "equality probes for N3/N4/B4/B5 exactly"
+          [...target, "r/B4.md", "r/B5-unknown-size.md", "r/B5.md", "r/N3.md", "r/N4.md"],
+          "equality probes for N3/N4/B4/B5, and for a change of the target of a one-way mode (A21)"
         );
         assert.deepEqual(flagged(reqs, "confirmLocalAbsent"), bidi ? ["r/B6.md"] : [], "B6 absence confirmation");
         assert.deepEqual(flagged(reqs, "confirmRemoteAbsent"), bidi ? ["r/B8.md"] : [], "B8 absence confirmation");

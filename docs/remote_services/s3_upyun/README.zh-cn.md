@@ -19,4 +19,5 @@
    - 存储桶（Bucket）的名字：您创建的“服务名”
    - S3 key：点击“Add S3 key…”，在对话框中把访问凭证的 AccessKey 填入“Key ID”，把 SecretAccessKey 填入“Secret access key”。“Name”可以保留默认值，也可以自己填写（只能使用小写字母、数字和连字符）。点击“Save”。
 4. 可以在插件设置的“Sync”部分，在“密码”（英文界面为“Encryption password”）一项中设置加密密码。
-5. 同步。
+5. 点击设置页顶部的“Save changes”，保存设置。
+6. 同步。

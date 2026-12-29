@@ -18,7 +18,9 @@ Copied:
 
 Not copied: the S3 key, the encryption password, and settings that belong to the device, for example debug options and the mobile status bar setting.
 
-A setting that has its default value is not in the link. The receiving device sets such a setting back to its default. So after an import, the copied settings match the exporting device.
+The export takes the settings as they are on the screen, also changes that you have not saved yet.
+
+To keep the link short, a setting that has the default value of version 0.7 is not in it. The receiving device sets such a setting to that value. So after an import, the copied settings match the exporting device.
 
 ## Export
 
@@ -49,14 +51,14 @@ Before anything changes, the import dialog "Import settings?" shows:
 - The settings that will change. If nothing changes, the **Import** button is disabled.
 - The secrets that this device still needs.
 
-Click **Import** to apply the settings, or **Go Back** to cancel.
+Click **Import** to apply and save the settings, or **Go Back** to cancel. Changes to other settings that you have not saved yet stay on the screen.
 
 ## Add the secrets on the new device
 
 An import never changes the S3 key and the encryption password that a device already has. On a new device, add them in the settings of Remotely Save before the first sync:
 
 1. **S3 key**: click **Add S3 key…** and enter the key ID and the secret access key. The key of the first device works, or create another one for this device at your storage provider.
-2. **Encryption password**, if the vault is encrypted: create a secret in Obsidian's keychain with the same password as on the first device. If you give it another name than the one the settings ask for, also click **Confirm**. If the device already has a secret with that name, from an earlier use, the settings use it: check that it holds the same password.
+2. **Encryption password**, if the vault is encrypted: create a secret in Obsidian's keychain with the same password as on the first device. If you give it another name than the one the settings ask for, link that secret in the settings and click **Save changes**. If the device already has a secret with that name, from an earlier use, the settings use it: check that it holds the same password.
 3. Click the **Check connectivity** icon at the top of the settings.
 
 If the exporting device has a password, the new device does not sync until it has one too. So it cannot upload files that are not encrypted by mistake.
@@ -66,7 +68,7 @@ If the exporting device has a password, the new device does not sync until it ha
 If the device already has notes, the first sync compares them with the bucket:
 
 - Files that are the same are left alone.
-- Where a file differs, the bucket's version is kept, and this device's version goes to the trash. In **Push** mode such a file is skipped.
+- Where a file differs, the bucket's version is kept, and this device's version goes to the trash. In **Push** mode this device's version replaces the bucket's.
 - Files that are only on this device are uploaded. In **Pull** mode nothing is uploaded.
 
 ## Links from older versions

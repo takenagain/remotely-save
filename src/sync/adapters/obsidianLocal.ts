@@ -371,6 +371,7 @@ export class ObsidianLocalStore implements LocalStore {
       ctimeMs?: number;
       expect?: LocalFile | null;
       trashExisting?: boolean;
+      beforeReplace?: () => Promise<void>;
     }
   ): Promise<LocalFile> {
     const folder = parentOf(key);
@@ -400,6 +401,7 @@ export class ObsidianLocalStore implements LocalStore {
         }
       }
       if (now !== null) {
+        await opts.beforeReplace?.();
         if (opts.trashExisting) {
           await this.trash(key);
         } else {

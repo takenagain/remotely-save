@@ -15,11 +15,11 @@
 5. In the Remotely Save settings, in the **S3 connection** section:
 
    - Set **Endpoint** to the endpoint address from step 4.
-   - Set **Region** to `us-east-1`. This is sufficient.
+   - **Region** is filled in as `auto`. That is the region of every R2 bucket.
    - Set **Bucket name** to your bucket.
    - Click **Add S3 key…** in the **S3 key** row. In the dialog, set **Key ID** to the access key and **Secret access key** to the secret key from step 4. Keep the suggested **Name**, or enter your own (lowercase letters, digits and dashes). Click **Save**.
 
-   Then click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab.
+   Then click the **Check connectivity** icon (a plug) in the title row at the top of the settings tab, and **Save changes** next to it.
 
 6. Sync!
 

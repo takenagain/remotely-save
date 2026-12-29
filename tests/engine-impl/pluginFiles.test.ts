@@ -281,16 +281,30 @@ describe("Engine impl: files that something else keeps up to date (A20)", () => 
   });
 
   it("leaves both versions alone on a device that never synced the file", async () => {
-    for (const syncDirection of ["bidirectional", "pull", "push"] as const) {
+    const { remote, mac } = setUp();
+    remote.withMarker();
+    remote.put(MAIN, "old");
+    mac.local.put(MAIN, "new");
+    const r = await sync(mac, over);
+    assert.equal(r.status, "ok");
+    assert.deepEqual(r.conflicts, []);
+    assert.equal(mac.local.text(MAIN), "new");
+    assert.equal(remote.text(MAIN), "old");
+  });
+
+  it("copies the version of the source in a one-way mode", async () => {
+    for (const [syncDirection, version] of [
+      ["pull", "old"],
+      ["push", "new"],
+    ] as const) {
       const { remote, mac } = setUp();
       remote.withMarker();
       remote.put(MAIN, "old");
       mac.local.put(MAIN, "new");
       const r = await sync(mac, { ...over, syncDirection });
       assert.equal(r.status, "ok");
-      assert.deepEqual(r.conflicts, []);
-      assert.equal(mac.local.text(MAIN), "new");
-      assert.equal(remote.text(MAIN), "old");
+      assert.equal(mac.local.text(MAIN), version);
+      assert.equal(remote.text(MAIN), version);
     }
   });
 

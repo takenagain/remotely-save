@@ -170,6 +170,7 @@ export class MemLocal implements LocalStore {
       ctimeMs?: number;
       expect?: LocalFile | null;
       trashExisting?: boolean;
+      beforeReplace?: () => Promise<void>;
     }
   ): Promise<LocalFile> {
     this.onBeforeOp?.("write", key);
@@ -187,6 +188,9 @@ export class MemLocal implements LocalStore {
       if (!same) {
         throw new SyncError("precondition", `${key} changed before the rename`);
       }
+    }
+    if (now !== null) {
+      await opts.beforeReplace?.();
     }
     if (now !== null && opts.trashExisting) {
       this.trashed.push({ key, bytes: this.files.get(key)!.bytes });

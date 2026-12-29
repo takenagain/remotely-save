@@ -1,13 +1,3 @@
-/* set the styles */
-
-.password-second-confirm {
-  font-weight: bold;
-}
-
-.password-disclaimer {
-  font-weight: bold;
-}
-
 .settings-percentage-custom-hide {
   display: none;
 }
@@ -82,9 +72,11 @@
 }
 
 .remotely-save-settings-title-row {
-  display: flex;
+  display: grid;
+  /* equal sides keep the button that saves in the middle */
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: var(--size-4-1, 4px);
+  gap: var(--size-4-2, 8px);
   /* in line with the headings and the controls below */
   padding-inline: var(--size-4-4, 16px) var(--size-4-3, 12px);
 }
@@ -95,21 +87,36 @@
 }
 
 .remotely-save-settings-title {
-  flex: 1 1 auto;
   min-width: 0;
   font-size: var(--font-ui-large, 20px);
   font-weight: var(--font-semibold, 600);
+}
+
+.remotely-save-settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--size-4-1, 4px);
+  min-width: 0;
 }
 
 .remotely-save-settings-title-row .extra-setting-button {
   flex: 0 0 auto;
 }
 
+/* Only there while something is to be saved. It keeps its place, so that nothing jumps. */
+.remotely-save-save.is-hidden {
+  visibility: hidden;
+}
+
 /* Connectivity check: result next to the icon, the reason of a failure below */
 
 .remotely-save-check-status {
+  min-width: 0;
   color: var(--text-muted);
   font-size: var(--font-ui-smaller, 12px);
+  line-height: var(--line-height-tight, 1.3);
+  text-align: end;
 }
 
 .remotely-save-check-status[data-state="ok"],
@@ -274,6 +281,35 @@ p.remotely-save-path-code {
   font-weight: var(--font-semibold, 600);
 }
 
+/* What the Pull and Push modes overwrite: under the setting, over the full width */
+
+.remotely-save-settings .setting-item.remotely-save-syncmode {
+  flex-wrap: wrap;
+}
+
+.remotely-save-mode-warning {
+  --icon-size: var(--icon-m, 18px);
+  flex: 1 1 100%;
+  display: flex;
+  gap: var(--size-4-2, 8px);
+  margin-top: var(--size-4-2, 8px);
+  padding: var(--size-4-2, 8px) var(--size-4-3, 12px);
+  border: 1px solid var(--color-orange);
+  border-radius: var(--radius-m, 8px);
+  background-color: rgba(var(--color-orange-rgb), 0.12);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small, 13px);
+  line-height: var(--line-height-normal, 1.5);
+}
+
+.remotely-save-mode-warning:empty {
+  display: none;
+}
+
+.remotely-save-mode-warning svg {
+  color: var(--color-orange);
+}
+
 /* Collapsible groups of advanced settings (<details>, closed by default) */
 
 .remotely-save-group {
@@ -323,6 +359,16 @@ p.remotely-save-path-code {
 
 .remotely-save-group-body {
   padding: 0 var(--size-4-3, 12px) var(--size-4-2, 8px);
+}
+
+.remotely-save-danger {
+  border-color: var(--text-error);
+  background-color: rgba(var(--color-red-rgb), 0.06);
+}
+
+.remotely-save-danger .remotely-save-group-title,
+.remotely-save-danger > .remotely-save-group-summary::before {
+  color: var(--text-error);
 }
 
 .remotely-save-import-field {
@@ -400,7 +446,8 @@ p.remotely-save-path-code {
   flex-wrap: wrap;
 }
 
-.is-mobile .remotely-save-settings .setting-item-control {
+.is-mobile .remotely-save-settings .setting-item-control,
+.is-mobile .remotely-save-modal .setting-item-control {
   flex-wrap: wrap;
   max-width: 100%;
 }

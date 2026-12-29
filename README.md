@@ -75,13 +75,17 @@ that has all your files.
    [MinIO](./docs/remote_services/s3_minio/README.md),
    [Storj](./docs/remote_services/s3_storj_io/README.md), or a
    [policy and user](./docs/remote_services/s3_general/s3_user_policy.md) on Amazon S3.
-2. In the plugin settings, enter the endpoint, the region and the bucket name.
+2. In the plugin settings, enter the endpoint and the bucket name. The region is filled in when the
+   endpoint contains it (`s3.eu-central-003.backblazeb2.com` gives `eu-central-003`). You can change
+   it.
 3. Click **Add S3 key…** and enter the key ID and the secret access key. They are kept together as
    one secret in Obsidian's keychain.
 4. Optional, but do it before the first sync: set an **Encryption password**. Nobody can recover it
    for you.
-5. Click the **Check connectivity** icon (a plug) at the top of the settings.
-6. Sync with the ribbon icon or the command "start sync".
+5. Click the **Check connectivity** icon (a plug) at the top of the settings. It checks what is on the
+   screen, also before you save it.
+6. Click **Save changes** at the top of the settings.
+7. Sync with the ribbon icon or the command "start sync".
 
 To keep several vaults in one bucket, give each one its own **Remote path prefix**, for example
 `vault/`.
@@ -90,20 +94,34 @@ To set up another device, use the **Export or import settings** icon next to the
 It copies the settings with a link or a QR code, but never the S3 key and the encryption password:
 enter those on every device. See [Export and import settings](./docs/import_export_some_settings.md).
 
+If the other device already has files or an Obsidian set-up that you do not need, set **Sync mode** to
+**Pull** there before the first sync: the bucket's version then replaces everything that differs,
+Obsidian's settings included. Set it to **Bidirectional** when the sync has finished.
+
+The settings are edited first and applied together: **Save changes** appears at the top as soon as
+something is different, and nothing in use changes before you click it. If you leave the settings
+without saving, the plugin asks what to do with the changes. Three things work at once: **Save** in
+the dialog of the S3 key, which stores the key in the keychain; the import of a settings link; and the
+buttons under **Debug tools** and in the red **Danger zone**, which delete or reset something.
+
 To read what a setting does, hover over the "?" next to it, or tap it. The list **Ignore paths
 (regex)** checks each pattern while you type, and shows how many files on this device it covers and
 which ones.
 
 ## What the sync engine does
 
-- **Modes**: bidirectional, pull (bucket to device) and push (device to bucket). Pull and push
-  never delete anything.
+- **Modes**: bidirectional, pull and push. In **pull**, the bucket is the master: at every sync, each
+  file that differs is replaced by the bucket's version, also when this device's version is newer. In
+  **push**, this device is the master, in the same way. That includes the config folder, if it is
+  synced, and the plugins in it. A version that is replaced before it was ever synced goes to this
+  device's trash. Pull and push never delete anything: a file that is only on the other side stays
+  there. The rules below about conflicts, merging and BRAT are for the bidirectional mode.
 - **History per device and per remote**: each device remembers, for each file, what it last
   synced with this exact bucket, prefix and encryption. Changing any of these, or resetting the
   sync history, makes the next sync a *first sync*. A new S3 key does not.
 - **First sync never deletes.** Files that are equal on both sides are adopted without any
   transfer. Where a file differs and has no history, the bucket's version is kept and this
-  device's version goes to the trash. In push mode such a file is skipped.
+  device's version goes to the trash. In push mode it is the other way round.
 - **Conflicts** (both sides changed): the newer file wins (or the larger one, if configured); the
   losing local version goes to the trash, and a losing bucket version is copied to the local
   trash before it is overwritten.
@@ -122,19 +140,26 @@ which ones.
   too many files; a manual sync then offers to run once anyway. A sync also stops when most of the
   files it synced before are gone from one side. That can be a wrong vault or bucket, or a large
   move; a manual sync shows the numbers and lets you approve it once. Without override, a sync stops
-  when one side looks empty although it synced before, and when an entry in **Ignore paths (regex)**
+  when one side looks empty although it synced before (pull may fill an empty vault again, and push an
+  empty bucket), and when an entry in **Ignore paths (regex)**
   is not a valid regular expression.
-- **Deletions** on this device go to the system trash or Obsidian's `.trash` folder, as set.
+- **Deletions** on this device go to Obsidian's `.trash` folder, or to the system trash if you choose
+  that.
 - **Encryption**: the RClone Crypt format. An unencrypted marker object next to the prefix (for
   prefix `vault/` the object `vault.remotely-save.json`) records that the remote is encrypted and
   how, so a wrong or missing password stops the sync instead of corrupting the bucket.
 - **Never synced**: this plugin's own folder (settings, device id, code), workspace files,
-  `.git`, `node_modules` and system files such as `.DS_Store`. The config folder and all other files
-  and folders with a name that starts with a dot are only synced if you turn them on.
-- **Automatic syncs**: every few minutes, once after start-up, and after saving a file. All three are
-  off by default: turn them on under **Advanced**, **Automatic sync**. They only run while Obsidian is
-  open. They report problems in the status bar, and with a notice when a sync has to wait for
-  your decision.
+  `.git`, `node_modules` and system files such as `.DS_Store`. The config folder is synced unless you
+  turn it off. All other files and folders with a name that starts with a dot are only synced if they
+  are in the list **Hidden folders to sync**. On a new device it contains `.smart-env`, the index of
+  Smart Connections, without its large `multi` folder.
+- **Automatic syncs**: once after start-up (on by default, 10 seconds after it), every few minutes, and
+  after saving a file (both off by default). Change them under **Advanced**, **Automatic sync**. They
+  only run while Obsidian is open, and not before the S3 connection is set up. They report problems in
+  the status bar, and with a notice when a sync has to wait for your decision.
+- **New defaults do not change your settings.** The defaults for the config folder, the trash, the
+  start-up sync, the ignored paths and the hidden folders changed with version 0.8.0. A device that was
+  set up with an older version keeps what it had.
 - **Dry run**: "start sync (dry run only)" plans without changing anything. Export the plan with the
   "export sync plans" commands. On a phone or tablet, the export opens the share sheet.
 - **Progress**: the status bar shows how far a sync is. Start a sync while one is running, or click

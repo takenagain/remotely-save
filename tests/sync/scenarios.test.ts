@@ -6,7 +6,7 @@
  */
 import { strict as assert } from "assert";
 import type { DecisionRow, SyncMode } from "../../src/sync/types";
-import { type Device, OWN_PLUGIN_DIR, World, checkFor, fromBytes } from "./fakes";
+import { type Device, type LocalOp, OWN_PLUGIN_DIR, World, checkFor, fromBytes } from "./fakes";
 import {
   type Run,
   assertAbortedClean,
@@ -164,24 +164,28 @@ describe("sync/scenario: fresh devices (T-SC-03, T-SC-04, T-SC-13, M7, A8)", () 
     assert.deepEqual(A.local.trashedContents("both.md"), ["local newer"]);
   });
 
-  it("T-SC-13 push first with a differing default: skipped, remote unchanged; bidirectional then lets the remote win", async () => {
+  it("T-SC-13 push first with a differing default: this device wins (A21), the version of the bucket goes to the trash", async () => {
     const w = new World();
     const B = w.device("B", { settings: { syncConfigDir: true } });
     w.bucket.seed(".obsidian/app.json", '{"from":"A"}');
     w.bucket.seed("Notes/a.md", "a");
     B.local.put(".obsidian/app.json", "{}");
     B.local.put("Notes/new.md", "new");
-    const before = w.bucket.etagOf(".obsidian/app.json");
     const push = await sync(B, { mode: "push" });
+    assertOk(push);
     assertOneWay(push);
-    assert.ok(skipReasons(push, ".obsidian/app.json").includes("conflict_never_synced"));
-    assert.equal(w.bucket.etagOf(".obsidian/app.json"), before);
+    assert.equal(w.bucket.content(".obsidian/app.json"), "{}");
     assert.equal(w.bucket.content("Notes/new.md"), "new");
+    assert.equal(w.bucket.content("Notes/a.md"), "a", "a file that only the bucket has stays");
+    assert.deepEqual(
+      B.local.trashBin.filter((t) => t.fromRemote).map((t) => fromBytes(t.bytes)),
+      ['{"from":"A"}']
+    );
     const bidi = await sync(B);
     assertOk(bidi);
-    assert.equal(B.local.content(".obsidian/app.json"), '{"from":"A"}');
-    assert.deepEqual(B.local.trashedContents(".obsidian/app.json"), ["{}"]);
-    assert.equal(w.bucket.content(".obsidian/app.json"), '{"from":"A"}');
+    assert.equal(B.local.content(".obsidian/app.json"), "{}");
+    assert.equal(w.bucket.content(".obsidian/app.json"), "{}");
+    assert.equal(B.local.content("Notes/a.md"), "a");
   });
 });
 
@@ -456,11 +460,10 @@ const PULL_CASES: OneWayCase[] = [
   { row: "N2", L: "absent", R: "new", local: "R", remote: "R", base: "set", bidi: { local: "R", remote: "R" } },
   { row: "N3", L: "new", R: "new", eq: true, local: "EQ", remote: "EQ", base: "set", bidi: { local: "EQ", remote: "EQ" } },
   { row: "N4", L: "new", R: "new", local: "R", remote: "R", trash: ["L"], base: "set", bidi: { local: "R", remote: "R" } },
-  { row: "B2", L: "chg", R: "same", local: "L2", remote: "v1", base: "kept", skip: "local_change_not_pushed", bidi: { local: "L2", remote: "L2" } },
+  { row: "B2", L: "chg", R: "same", local: "v1", remote: "v1", trash: ["L2"], base: "set", bidi: { local: "v1", remote: "v1" } },
   { row: "B3", L: "same", R: "chg", local: "R2", remote: "R2", base: "set", bidi: { local: "R2", remote: "R2" } },
   { row: "B5", L: "chg", R: "chg", local: "R2", remote: "R2", trash: ["L2"], base: "set", bidi: { local: "R2", remote: "R2" } },
-  // A6: the skipped target-side deletion prunes the base, so bidirectional restores the file.
-  { row: "B6", L: "del", R: "same", local: null, remote: "v1", base: "pruned", skip: "target_delete_not_propagated", bidi: { local: "v1", remote: "v1" } },
+  { row: "B6", L: "del", R: "same", local: "v1", remote: "v1", base: "set", bidi: { local: "v1", remote: "v1" } },
   { row: "B7", L: "del", R: "chg", local: "R2", remote: "R2", base: "set", bidi: { local: "R2", remote: "R2" } },
   { row: "B8", L: "same", R: "del", local: "v1", remote: null, base: "kept", skip: "source_delete_not_propagated", bidi: { local: null, remote: null, trash: ["v1"] } },
   { row: "B9", L: "chg", R: "del", local: "L2", remote: null, base: "kept", skip: "source_delete_not_propagated", bidi: { local: "L2", remote: "L2" } },
@@ -471,14 +474,13 @@ const PUSH_CASES: OneWayCase[] = [
   { row: "N1", L: "new", R: "absent", local: "L", remote: "L", base: "set", bidi: { local: "L", remote: "L" } },
   { row: "N2", L: "absent", R: "new", local: null, remote: "R", base: "none", skip: "remote_only_in_push", bidi: { local: "R", remote: "R" } },
   { row: "N3", L: "new", R: "new", eq: true, local: "EQ", remote: "EQ", base: "set", bidi: { local: "EQ", remote: "EQ" } },
-  { row: "N4", L: "new", R: "new", local: "L", remote: "R", base: "none", skip: "conflict_never_synced", bidi: { local: "R", remote: "R", trash: ["L"] } },
+  { row: "N4", L: "new", R: "new", local: "L", remote: "L", remoteLoserSaved: "R", base: "set", bidi: { local: "L", remote: "L" } },
   { row: "B2", L: "chg", R: "same", local: "L2", remote: "L2", base: "set", bidi: { local: "L2", remote: "L2" } },
-  { row: "B3", L: "same", R: "chg", local: "v1", remote: "R2", base: "kept", skip: "remote_change_not_pulled", bidi: { local: "R2", remote: "R2" } },
+  { row: "B3", L: "same", R: "chg", local: "v1", remote: "v1", remoteLoserSaved: "R2", base: "set", bidi: { local: "v1", remote: "v1" } },
   { row: "B5", L: "chg", R: "chg", local: "L2", remote: "L2", remoteLoserSaved: "R2", base: "set", bidi: { local: "L2", remote: "L2" } },
   { row: "B6", L: "del", R: "same", local: null, remote: "v1", base: "kept", skip: "source_delete_not_propagated", bidi: { local: null, remote: null } },
   { row: "B7", L: "del", R: "chg", local: null, remote: "R2", base: "kept", skip: "source_delete_not_propagated", bidi: { local: "R2", remote: "R2" } },
-  // A6: the skipped target-side deletion prunes the base, so bidirectional uploads it back.
-  { row: "B8", L: "same", R: "del", local: "v1", remote: null, base: "pruned", skip: "target_delete_not_propagated", bidi: { local: "v1", remote: "v1" } },
+  { row: "B8", L: "same", R: "del", local: "v1", remote: "v1", base: "set", bidi: { local: "v1", remote: "v1" } },
   { row: "B9", L: "chg", R: "del", local: "L2", remote: "L2", base: "set", bidi: { local: "L2", remote: "L2" } },
   { row: "B10", L: "del", R: "del", local: null, remote: null, base: "pruned", bidi: { local: null, remote: null } },
 ];
@@ -516,7 +518,7 @@ for (const [mode, cases] of [
   ["pull", PULL_CASES],
   ["push", PUSH_CASES],
 ] as [SyncMode, OneWayCase[]][]) {
-  describe(`sync/scenario: ${mode} end to end, then bidirectional (T-SC-11, A6)`, () => {
+  describe(`sync/scenario: ${mode} end to end, then bidirectional (T-SC-11, A21)`, () => {
     for (const c of cases) {
       it(`${c.row}`, async () => {
         const { w, A, K } = await buildRow(c);
@@ -536,9 +538,7 @@ for (const [mode, cases] of [
           );
         }
         if (c.skip) {
-          // SPEC-AMBIGUITY: A6 may be planned as a skip that prunes, or as a prune_base item.
-          const a6 = c.base === "pruned" && item(run, K)?.action === "prune_base";
-          assert.ok(a6 || skipReasons(run, K).includes(c.skip), `skip reason: ${skipReasons(run, K)}`);
+          assert.ok(skipReasons(run, K).includes(c.skip), `skip reason: ${skipReasons(run, K)}`);
         }
         const after = A.base().get(K);
         if (c.base === "kept") assert.deepEqual(after, before, "base kept");
@@ -560,6 +560,84 @@ for (const [mode, cases] of [
     }
   });
 }
+
+describe("sync/scenario: an interrupted pull is not taken for a deletion (T-SC-11, A21)", () => {
+  const K = "row/k.md";
+  const PROGRAM = ".obsidian/plugins/notes/main.js";
+  const updatedElsewhere = [PROGRAM];
+
+  /** The local file was edited, the bucket was not. A pull is stopped while it replaces the file. */
+  const stoppedPull = async (op: LocalOp) => {
+    const { w, A } = await buildRow({ row: "B2", L: "chg", R: "same" } as OneWayCase);
+    A.local.failOp(op, (key) => key === K);
+    const run = await sync(A, { mode: "pull" });
+    assert.equal(run.result.status, "partial", describeRun(run));
+    A.local.clearFaults();
+    w.clock.advance(5000);
+    return { w, A };
+  };
+
+  it("stopped between moving the old file and renaming the new one: the file comes back", async () => {
+    const { w, A } = await stoppedPull("write_after_trash");
+    assert.equal(A.local.content(K), undefined);
+    const next = await sync(A);
+    assertOk(next);
+    assert.deepEqual(remoteDeletes(next), []);
+    assert.equal(w.bucket.content(K), "v1");
+    assert.equal(A.local.content(K), "v1");
+    assertBaseConsistent(A);
+    assertNoSilentLoss(A);
+
+    // and a deletion after that is one again
+    w.clock.advance(5000);
+    A.local.remove(K);
+    assert.deepEqual(remoteDeletes(await sync(A)), [K]);
+  });
+
+  for (const op of ["write_rename", "write_replace"] as const) {
+    it(`stopped before the old file is moved (${op}): the edit is still one`, async () => {
+      const { w, A } = await stoppedPull(op);
+      assert.equal(A.local.content(K), "L2");
+      const next = await sync(A);
+      assertOk(next);
+      assert.equal(item(next, K)?.row, "B2");
+      assert.equal(w.bucket.content(K), "L2");
+      assertBaseConsistent(A);
+    });
+  }
+
+  it("an edit after a pull stays, also where a written file does not keep its date", async () => {
+    const { w, A } = await buildRow({ row: "B2", L: "chg", R: "same" } as OneWayCase);
+    A.local.ignoreMtimeOnWrite = true;
+    assertOk(await sync(A, { mode: "pull" }));
+    assert.equal(A.local.content(K), "v1");
+    w.clock.advance(5000);
+    A.local.put(K, "edited after the pull");
+    assertOk(await sync(A));
+    assert.equal(w.bucket.content(K), "edited after the pull");
+    assertNoSilentLoss(A);
+  });
+
+  it("a program file that BRAT updates stays in the bucket", async () => {
+    const w = new World();
+    const A = w.device("A");
+    for (const k of ["f1.md", "f2.md", "f3.md"]) A.local.put(k, k);
+    A.local.put(PROGRAM, "version 1");
+    A.settings.syncConfigDir = true;
+    await bootstrap(A);
+    w.clock.advance(5000);
+    w.bucket.externalWrite(PROGRAM, "version 2");
+    A.local.failOp("write_after_trash", (key) => key === PROGRAM);
+    const run = await sync(A, { mode: "pull", updatedElsewhere });
+    assert.equal(run.result.status, "partial", describeRun(run));
+    A.local.clearFaults();
+    w.clock.advance(5000);
+    const next = await sync(A, { updatedElsewhere });
+    assertOk(next);
+    assert.deepEqual(remoteDeletes(next), []);
+    assert.equal(A.local.content(PROGRAM), "version 2");
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Guard (T-SC-12)

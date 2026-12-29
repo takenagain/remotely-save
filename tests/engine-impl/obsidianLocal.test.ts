@@ -376,6 +376,34 @@ describe("Engine impl: Obsidian local store", () => {
     });
   });
 
+  it("tells when the old file is about to be replaced, and only then", async () => {
+    const a = new FakeAdapter();
+    const store = makeStore(a);
+    const old = await store.write("a.md", content("old"), { mtimeMs: 1 });
+    const seen: string[] = [];
+    const beforeReplace = async () => {
+      seen.push(Buffer.from(a.contents.get("a.md")!).toString());
+    };
+    await assert.rejects(
+      store.write("a.md", content("new"), {
+        mtimeMs: 2,
+        expect: { ...old, size: 99 },
+        beforeReplace,
+      }),
+      /changed locally/
+    );
+    await store.write("b.md", content("new"), { mtimeMs: 2, beforeReplace });
+    assert.deepEqual(seen, []);
+    for (const trashExisting of [true, false]) {
+      await store.write("a.md", content("new"), {
+        mtimeMs: 2,
+        trashExisting,
+        beforeReplace,
+      });
+    }
+    assert.deepEqual(seen, ["old", "new"]);
+  });
+
   it("writes a file whose name is as long as names can be", async () => {
     const a = new FakeAdapter();
     const store = makeStore(a);

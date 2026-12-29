@@ -6,9 +6,10 @@
  *   obsidian://remotely-save?func=settings&v=3&from=<vault name>&s=<payload>
  *
  * - `s` is base64url (no padding) of the UTF-8 JSON of the transferable
- *   settings that differ from their defaults. On import, every transferable
- *   setting missing from `s` is reset to its default, so the result is the
- *   same as on the exporting device.
+ *   settings that differ from DEFAULTS_BEFORE_0_8. On import, every
+ *   transferable setting missing from `s` is reset to its value there, so the
+ *   result is the same as on the exporting device, whichever versions the two
+ *   devices have.
  * - `from` is the exporting vault's name, shown before importing. It is not
  *   called `vault` on purpose: Obsidian reads `vault` to choose which vault
  *   opens the link, so a different vault name on the other device would stop
@@ -39,7 +40,7 @@ import {
   type S3Config,
 } from "./baseTypes";
 import { DEFAULT_SECRET_NAMES, hasEncryptionPassword } from "./secrets";
-import { DEFAULT_SETTINGS, normalizeSettings } from "./settingsModel";
+import { DEFAULTS_BEFORE_0_8, normalizeSettings } from "./settingsModel";
 
 /** Settings copied to another device. Secrets, device-only state and debug options are not. */
 export const TRANSFERABLE_KEYS = [
@@ -73,6 +74,15 @@ export type TransferableSetting =
   | (typeof TRANSFERABLE_KEYS)[number]
   | `s3.${(typeof TRANSFERABLE_S3_KEYS)[number]}`;
 
+/** Whether a setting, as "key" or "s3.key", is copied. */
+export const isTransferable = (key: string) =>
+  (
+    [
+      ...TRANSFERABLE_KEYS,
+      ...TRANSFERABLE_S3_KEYS.map((x) => `s3.${x}`),
+    ] as string[]
+  ).includes(key);
+
 const LINK_PREFIX = `obsidian://${COMMAND_URI}?`;
 
 type UnknownRecord = Record<string, unknown>;
@@ -105,17 +115,17 @@ const encodePayload = (x: unknown) =>
 const decodePayload = (d: string): unknown =>
   JSON.parse(new TextDecoder().decode(base64url.parse(d, { loose: true })));
 
-/** What a link carries: the transferable settings that differ from the defaults. */
+/** What a link carries: the transferable settings that differ from DEFAULTS_BEFORE_0_8. */
 const getPayload = (settings: RemotelySavePluginSettings): UnknownRecord => {
   const out: UnknownRecord = {};
   for (const key of TRANSFERABLE_KEYS) {
-    if (!isEqual(settings[key], DEFAULT_SETTINGS[key])) {
+    if (!isEqual(settings[key], DEFAULTS_BEFORE_0_8[key])) {
       out[key] = cloneDeep(settings[key]);
     }
   }
   const s3: UnknownRecord = {};
   for (const key of TRANSFERABLE_S3_KEYS) {
-    if (!isEqual(settings.s3[key], DEFAULT_SETTINGS.s3[key])) {
+    if (!isEqual(settings.s3[key], DEFAULTS_BEFORE_0_8.s3[key])) {
       s3[key] = settings.s3[key];
     }
   }
@@ -233,14 +243,14 @@ export const applySettingsLink = (
     if (key in data) {
       next[key] = cloneDeep(data[key]);
     } else if (!isPartial) {
-      next[key] = cloneDeep(DEFAULT_SETTINGS[key]);
+      next[key] = cloneDeep(DEFAULTS_BEFORE_0_8[key]);
     }
   }
   for (const key of TRANSFERABLE_S3_KEYS) {
     if (key in dataS3) {
       nextS3[key] = dataS3[key];
     } else if (!isPartial) {
-      nextS3[key] = DEFAULT_SETTINGS.s3[key];
+      nextS3[key] = DEFAULTS_BEFORE_0_8.s3[key];
     }
   }
   if (isFromEncryptedDevice(link) && !hasEncryptionPassword(current)) {

@@ -1,18 +1,25 @@
 import {
   type App,
+  ButtonComponent,
   ExtraButtonComponent,
   Notice,
   Platform,
   PluginSettingTab,
   SecretComponent,
   Setting,
+  setIcon,
   type TextComponent,
 } from "obsidian";
-import type { ConflictActionType, SyncModeType } from "./baseTypes";
+import type {
+  ConflictActionType,
+  RemotelySavePluginSettings,
+  SyncModeType,
+} from "./baseTypes";
 import { messyConfigToNormal } from "./configPersist";
 import { getClient } from "./fsGetter";
 import { simpleTransRemotePrefix } from "./fsS3";
 import type { TransItemType } from "./i18n";
+import { isTransferable } from "./importExport";
 import {
   clearAllSyncPlanRecords,
   destroyDBs,
@@ -20,7 +27,7 @@ import {
   upsertLastSuccessSyncTimeByVault,
 } from "./localdb";
 import type RemotelySavePlugin from "./main"; // unavoidable
-import { changeMobileStatusBar, stringToFragment } from "./misc";
+import { stringToFragment } from "./misc";
 import {
   checkHiddenFolder,
   checkIgnorePattern,
@@ -28,21 +35,19 @@ import {
   unionSize,
 } from "./pathPatterns";
 import { S3KeyModal, type S3KeyModalView } from "./s3KeyModal";
+import { RegionField } from "./s3Region";
 import {
   decodeS3Key,
   hideSecretValues,
+  linkSecret,
   listMissingSecrets,
   listS3Keys,
   maskKeyId,
   resolveS3Key,
   SecretResolutionError,
 } from "./secrets";
+import { SettingsDraft } from "./settingsDraft";
 import { addHelp, addNameHelp } from "./settingsHelp";
-import {
-  ChangeS3RemotePrefixModal,
-  PasswordModal,
-  SyncConfigDirModal,
-} from "./settingsModals";
 import {
   asHiddenFolderList,
   CONFLICT_ACTIONS,
@@ -56,20 +61,32 @@ import {
 } from "./settingsPathList";
 import { SettingsTransferModal } from "./settingsTransfer";
 import { ObsidianLocalStore } from "./sync/adapters/obsidianLocal";
+import { errorMessage } from "./sync/errors";
+import {
+  type UnsavedChangesChoice,
+  UnsavedChangesModal,
+} from "./unsavedChangesModal";
 
 /** What every section renderer needs. */
 interface SettingsContext {
   app: App;
   plugin: RemotelySavePlugin;
   t: (x: TransItemType, vars?: any) => string;
+  /**
+   * The settings that the tab shows and changes. `plugin.settings` are the ones in use: they only
+   * change when the user saves.
+   */
+  draft: RemotelySavePluginSettings;
+  /** To be called after every change of the draft. */
+  changed: () => void;
   /** Re-render the whole tab, e.g. after an import. */
   refresh: () => void;
-  /** Run when the tab is closed or rendered again, to save what is still being edited. */
-  onLeave: (callback: () => void) => void;
+  /** Applies the draft. */
+  save: () => Promise<unknown>;
+  /** Asks what to do with changes that are not saved. False when the user goes back to them. */
+  settleChanges: () => Promise<boolean>;
   /** To be called when a setting of the connection changes: the last check says nothing any more. */
   connectionChanged: () => void;
-  /** Another encryption password is chosen, but not confirmed: it is not in use yet. */
-  isPasswordUnconfirmed: boolean;
 }
 
 /** Class for rows whose control is a text field: full width on narrow screens. */
@@ -91,9 +108,12 @@ const addSetting = (parent: HTMLElement, name: string, help: string) =>
 const addCollapsibleGroup = (
   parent: HTMLElement,
   title: string,
-  desc: string
+  desc: string,
+  cls = ""
 ) => {
-  const details = parent.createEl("details", { cls: "remotely-save-group" });
+  const details = parent.createEl("details", {
+    cls: `remotely-save-group ${cls}`,
+  });
   const summary = details.createEl("summary", {
     cls: "remotely-save-group-summary",
   });
@@ -105,17 +125,21 @@ const addCollapsibleGroup = (
 const addEnableDisableDropdown = (
   ctx: SettingsContext,
   setting: Setting,
-  get: () => boolean,
-  set: (val: boolean) => Promise<void> | void
+  key: "syncConfigDir" | "obfuscateSettingFile",
+  onChanged?: () => void
 ) =>
   setting.addDropdown((dropdown) => {
     dropdown
       .addOption("disable", ctx.t("disable"))
-      .addOption("enable", ctx.t("enable"))
-      .setValue(get() ? "enable" : "disable")
-      .onChange(async (val) => {
-        await set(val === "enable");
-        await ctx.plugin.saveSettings();
+      .addOption(
+        "enable",
+        ctx.t("settings_default_suffix", { value: ctx.t("enable") })
+      )
+      .setValue(ctx.draft[key] ? "enable" : "disable")
+      .onChange((val) => {
+        ctx.draft[key] = val === "enable";
+        ctx.changed();
+        onChanged?.();
       });
   });
 
@@ -135,7 +159,8 @@ const errorText = (e: unknown): string => {
 };
 
 /**
- * Lists the bucket, then writes, reads and deletes a small test file in it.
+ * Lists the bucket, then writes, reads and deletes a small test file in it, with the settings as
+ * they are on the screen: they can be checked before they are saved.
  * Returns what went wrong, or undefined.
  */
 const checkConnectivity = async (
@@ -145,7 +170,7 @@ const checkConnectivity = async (
   let keyId = "";
   let error: unknown;
   try {
-    const resolved = plugin.getResolvedSettings();
+    const resolved = plugin.getResolvedSettings(ctx.draft);
     keyId = resolved.s3.s3AccessKeyID;
     const client = getClient(resolved, app.vault.getName(), () =>
       plugin.saveSettings()
@@ -157,14 +182,6 @@ const checkConnectivity = async (
       return undefined;
     }
   } catch (e) {
-    if (
-      ctx.isPasswordUnconfirmed &&
-      e instanceof SecretResolutionError &&
-      e.field === "password"
-    ) {
-      // not about the password in use, which is about to be replaced
-      return ctx.t("settings_check_password_unconfirmed");
-    }
     const secretError = plugin.describeSecretError(e);
     if (secretError !== undefined) {
       return secretError;
@@ -177,17 +194,46 @@ const checkConnectivity = async (
   return keyId === "" ? message : message.split(keyId).join(maskKeyId(keyId));
 };
 
-/** The title row: always visible (styles.css), with the connectivity check and export/import. */
-const renderHeader = (ctx: SettingsContext, parent: HTMLElement) => {
+/**
+ * The title row: always visible (styles.css), with the button that saves the changes in the middle,
+ * and the connectivity check and export/import at the end.
+ */
+const renderHeader = (
+  ctx: SettingsContext,
+  parent: HTMLElement,
+  hasChanges: () => boolean
+) => {
   const { t, plugin, app } = ctx;
   const header = parent.createDiv({ cls: "remotely-save-settings-header" });
   const row = header.createDiv({ cls: "remotely-save-settings-title-row" });
-  row.createDiv({
+  const title = row.createDiv({
     text: plugin.manifest?.name ?? "Remotely Save",
     cls: "remotely-save-settings-title",
-    attr: { role: "heading", "aria-level": "1" },
+    attr: { role: "heading", "aria-level": "1", tabindex: "-1" },
   });
-  const statusEl = row.createSpan({
+  const save = new ButtonComponent(row)
+    .setClass("remotely-save-save")
+    .setButtonText(t("settings_save"))
+    .setCta();
+  save.onClick(async () => {
+    save.setDisabled(true);
+    await ctx.save();
+    save.setDisabled(false);
+    // the button is gone now: the keyboard goes on from here, not from the top of the window
+    const { activeElement, body } = save.buttonEl.ownerDocument;
+    if (
+      !hasChanges() &&
+      (activeElement === save.buttonEl || activeElement === body)
+    ) {
+      title.focus({ preventScroll: true });
+    }
+  });
+  // it keeps its place while there is nothing to save, or the row would move
+  ctx.changed = () => save.buttonEl.toggleClass("is-hidden", !hasChanges());
+  ctx.changed();
+
+  const actions = row.createDiv({ cls: "remotely-save-settings-actions" });
+  const statusEl = actions.createSpan({
     cls: "remotely-save-check-status",
     attr: { role: "status" },
   });
@@ -202,7 +248,7 @@ const renderHeader = (ctx: SettingsContext, parent: HTMLElement) => {
     .onClick(() => errorEl.hide());
   errorEl.hide();
 
-  const check = new ExtraButtonComponent(row)
+  const check = new ExtraButtonComponent(actions)
     .setIcon("plug-zap")
     .setTooltip(t("settings_check_tooltip"));
   const checkEl = check.extraSettingsEl;
@@ -243,7 +289,7 @@ const renderHeader = (ctx: SettingsContext, parent: HTMLElement) => {
     }
   });
 
-  new ExtraButtonComponent(row)
+  new ExtraButtonComponent(actions)
     .setIcon("share")
     .setTooltip(t("settings_transfer_tooltip"))
     .onClick(() => {
@@ -259,8 +305,8 @@ const renderS3ConnectionSection = (
   ctx: SettingsContext,
   parent: HTMLElement
 ) => {
-  const { t, plugin } = ctx;
-  const s3 = plugin.settings.s3;
+  const { t } = ctx;
+  const { s3 } = ctx.draft;
 
   // DESIGN.md 14.2: endpoint, bucket and prefix make up the remote identity.
   addNameHelp(
@@ -272,58 +318,60 @@ const renderS3ConnectionSection = (
     name: string,
     help: string,
     placeholder: string,
-    get: () => string,
-    set: (val: string) => void
-  ) =>
+    key: "s3Endpoint" | "s3Region" | "s3BucketName",
+    onChanged?: (value: string) => void
+  ) => {
+    let field!: TextComponent;
     addSetting(parent, name, help)
       .setClass(WIDE_ROW)
       .addText((text) => {
+        field = text;
         text.inputEl.setAttribute("autocapitalize", "off");
         text.inputEl.setAttribute("autocomplete", "off");
         text.inputEl.setAttribute("spellcheck", "false");
         text
           .setPlaceholder(placeholder)
-          .setValue(get())
-          .onChange(async (value) => {
-            set(value.trim());
+          .setValue(s3[key])
+          .onChange((value) => {
+            s3[key] = value.trim();
+            onChanged?.(s3[key]);
             ctx.connectionChanged();
-            await plugin.saveSettings();
+            ctx.changed();
           });
       });
+    return field;
+  };
 
+  const region = new RegionField(s3.s3Endpoint, s3.s3Region);
   addS3Text(
     t("settings_s3_endpoint"),
     t("settings_s3_endpoint_desc"),
     "s3.example.com",
-    () => s3.s3Endpoint,
-    (v) => {
-      s3.s3Endpoint = v;
+    "s3Endpoint",
+    (endpoint) => {
+      s3.s3Region = region.endpointChanged(endpoint);
+      regionText.setValue(s3.s3Region);
     }
   );
-  addS3Text(
+  const regionText = addS3Text(
     t("settings_s3_region"),
     t("settings_s3_region_desc"),
     "us-east-1",
-    () => s3.s3Region,
-    (v) => {
-      s3.s3Region = v;
-    }
+    "s3Region",
+    (value) => region.regionChanged(value)
   );
   addS3Text(
     t("settings_s3_bucketname"),
     t("settings_s3_bucketname_desc"),
     "",
-    () => s3.s3BucketName,
-    (v) => {
-      s3.s3BucketName = v;
-    }
+    "s3BucketName"
   );
   renderS3KeySetting(ctx, parent);
 };
 
 /** The one keychain entry with the key ID and the secret access key. */
 const renderS3KeySetting = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin, app } = ctx;
+  const { t, plugin, app, draft } = ctx;
   const setting = addSetting(
     parent,
     t("settings_s3_key"),
@@ -336,9 +384,9 @@ const renderS3KeySetting = (ctx: SettingsContext, parent: HTMLElement) => {
     return;
   }
   const open = (view: S3KeyModalView) =>
-    new S3KeyModal(app, plugin, store, view, ctx.refresh).open();
+    new S3KeyModal(app, t, store, view, draft, ctx.refresh).open();
 
-  const name = plugin.settings.s3.s3KeySecretName ?? "";
+  const name = draft.s3.s3KeySecretName ?? "";
   if (name !== "") {
     const current = setting.controlEl.createDiv({
       cls: "remotely-save-s3-key-current",
@@ -346,7 +394,7 @@ const renderS3KeySetting = (ctx: SettingsContext, parent: HTMLElement) => {
     current.createDiv({ text: name });
     let detail: string;
     try {
-      detail = maskKeyId(resolveS3Key(plugin.settings, store).accessKeyId);
+      detail = maskKeyId(resolveS3Key(draft, store).accessKeyId);
       setting.addButton((button) =>
         button
           .setButtonText(t("s3key_edit"))
@@ -397,36 +445,80 @@ const SYNC_MODE_LABELS: Record<SyncModeType, TransItemType> = {
   push: "settings_syncmode_push",
 };
 
+/** What a mode overwrites without asking. Always on the screen, not behind the "?". */
+const SYNC_MODE_WARNINGS: Partial<Record<SyncModeType, TransItemType>> = {
+  pull: "settings_syncmode_pull_warning",
+  push: "settings_syncmode_push_warning",
+};
+
 /** Engine setting: the sync mode. */
 const renderSyncModeSetting = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin } = ctx;
-  addSetting(
+  const { t, draft } = ctx;
+  const setting = addSetting(
     parent,
     t("settings_syncmode"),
     t("settings_syncmode_desc")
-  ).addDropdown((dropdown) => {
+  );
+  setting.settingEl.addClass("remotely-save-syncmode");
+  const warningEl = setting.settingEl.createDiv({
+    cls: "remotely-save-mode-warning",
+    attr: { role: "status" },
+  });
+  const showWarning = () => {
+    const warning = SYNC_MODE_WARNINGS[draft.syncDirection!];
+    warningEl.empty();
+    if (warning !== undefined) {
+      setIcon(warningEl.createSpan(), "triangle-alert");
+      warningEl.createDiv({ text: t(warning) });
+    }
+  };
+  setting.addDropdown((dropdown) => {
     for (const mode of SYNC_MODES) {
       dropdown.addOption(mode, t(SYNC_MODE_LABELS[mode]));
     }
-    dropdown
-      .setValue(plugin.settings.syncDirection ?? "bidirectional")
-      .onChange(async (val) => {
-        plugin.settings.syncDirection = val as SyncModeType;
-        await plugin.saveSettings();
-      });
+    dropdown.setValue(draft.syncDirection!).onChange((val) => {
+      draft.syncDirection = val as SyncModeType;
+      showWarning();
+      ctx.changed();
+    });
   });
+  showWarning();
 };
 
-/**
- * The encryption password: an entry in Obsidian's keychain. Choosing another
- * one, or none, changes the password, so it is applied only after a
- * confirmation.
- */
+/** Why the chosen encryption password cannot be used, if it is another one than now. */
+const passwordProblem = (
+  plugin: RemotelySavePlugin,
+  draft: RemotelySavePluginSettings
+): string | undefined => {
+  const name = draft.passwordSecretName ?? "";
+  if (name === "" || name === plugin.settings.passwordSecretName) {
+    return undefined;
+  }
+  const value = plugin.getSecretStore()?.getSecret(name) ?? null;
+  const problem: TransItemType | undefined =
+    value === null
+      ? "secrets_error_missing"
+      : value === ""
+        ? "secrets_error_empty"
+        : decodeS3Key(value) !== undefined
+          ? "settings_password_is_s3_key"
+          : undefined;
+  return (
+    problem &&
+    plugin.i18n.t(problem, {
+      pluginName: plugin.manifest.name,
+      field: plugin.i18n.t("settings_password"),
+      name,
+    })
+  );
+};
+
+/** The encryption password: an entry in Obsidian's keychain. */
 const renderEncryptionPasswordSetting = (
   ctx: SettingsContext,
   parent: HTMLElement
 ) => {
-  const { t, plugin, app } = ctx;
+  const { t, plugin, app, draft } = ctx;
   const setting = addSetting(
     parent,
     t("settings_password"),
@@ -437,64 +529,27 @@ const renderEncryptionPasswordSetting = (
     setting.setDesc(t("settings_keychain_unavailable"));
     return;
   }
-
-  const savedName = plugin.settings.passwordSecretName ?? "";
-  let newSecretName = savedName;
-  const confirmNewSecret = () => {
-    if (newSecretName !== "") {
-      const value = store.getSecret(newSecretName);
-      const problem: TransItemType | undefined =
-        value === null
-          ? "secrets_error_missing"
-          : value === ""
-            ? "secrets_error_empty"
-            : decodeS3Key(value) !== undefined
-              ? "settings_password_is_s3_key"
-              : undefined;
-      if (problem !== undefined) {
-        new Notice(
-          t(problem, {
-            pluginName: plugin.manifest.name,
-            field: t("settings_password"),
-            name: newSecretName,
-          }),
-          15 * 1000
-        );
-        return;
-      }
-    }
-    new PasswordModal(app, plugin, newSecretName, ctx.refresh).open();
-  };
-
-  const secret = new SecretComponent(app, setting.controlEl).setValue(
-    newSecretName
-  );
-  setting.addButton((button) => {
-    const update = () => {
-      ctx.isPasswordUnconfirmed = newSecretName !== savedName;
-      // there is something to confirm only after another choice
-      button.buttonEl.toggle(
-        ctx.isPasswordUnconfirmed || plugin.settings.password !== ""
-      );
-      setting.setDesc(
-        ctx.isPasswordUnconfirmed
-          ? t("settings_password_unconfirmed")
-          : listMissingSecrets(plugin.settings, store).includes("password")
-            ? t("settings_password_missing", { name: savedName })
-            : ""
-      );
-    };
-    button.setButtonText(t("confirm")).setCta().onClick(confirmNewSecret);
-    update();
-    secret.onChange((value) => {
-      newSecretName = value ?? "";
-      update();
+  const showMissing = () =>
+    setting.setDesc(
+      listMissingSecrets(draft, store).includes("password")
+        ? t("settings_password_missing", {
+            name: draft.passwordSecretName ?? "",
+          })
+        : ""
+    );
+  new SecretComponent(app, setting.controlEl)
+    .setValue(draft.passwordSecretName ?? "")
+    .onChange((value) => {
+      linkSecret(draft, "password", value ?? "");
+      showMissing();
+      ctx.connectionChanged();
+      ctx.changed();
     });
-  });
+  showMissing();
 };
 
 const renderStatusBarSettings = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin } = ctx;
+  const { t, draft } = ctx;
 
   // custom status bar items are not supported on mobile
   if (!Platform.isMobileApp) {
@@ -503,13 +558,10 @@ const renderStatusBarSettings = (ctx: SettingsContext, parent: HTMLElement) => {
       t("settings_enablestatusbar_info"),
       t("settings_enablestatusbar_info_desc")
     ).addToggle((toggle) => {
-      toggle
-        .setValue(plugin.settings.enableStatusBarInfo ?? false)
-        .onChange(async (val) => {
-          plugin.settings.enableStatusBarInfo = val;
-          await plugin.saveSettings();
-          new Notice(t("settings_enablestatusbar_reloadrequired_notice"));
-        });
+      toggle.setValue(draft.enableStatusBarInfo ?? false).onChange((val) => {
+        draft.enableStatusBarInfo = val;
+        ctx.changed();
+      });
     });
   }
 
@@ -519,19 +571,10 @@ const renderStatusBarSettings = (ctx: SettingsContext, parent: HTMLElement) => {
       t("settings_enablemobilestatusbar"),
       t("settings_enablemobilestatusbar_desc")
     ).addToggle((toggle) => {
-      toggle
-        .setValue(plugin.settings.enableMobileStatusBar ?? false)
-        .onChange(async (val) => {
-          plugin.settings.enableMobileStatusBar = val;
-          if (val) {
-            plugin.appContainerObserver = changeMobileStatusBar("enable");
-          } else {
-            changeMobileStatusBar("disable", plugin.appContainerObserver);
-            plugin.appContainerObserver?.disconnect();
-            plugin.appContainerObserver = undefined;
-          }
-          await plugin.saveSettings();
-        });
+      toggle.setValue(draft.enableMobileStatusBar ?? false).onChange((val) => {
+        draft.enableMobileStatusBar = val;
+        ctx.changed();
+      });
     });
   }
 };
@@ -551,7 +594,7 @@ const renderAutomaticSyncGroup = (
   ctx: SettingsContext,
   parent: HTMLElement
 ) => {
-  const { t, plugin } = ctx;
+  const { t, draft } = ctx;
 
   addSetting(
     parent,
@@ -564,13 +607,10 @@ const renderAutomaticSyncGroup = (
     dropdown.addOption(`${1000 * 60 * 10}`, t("settings_autorun_10min"));
     dropdown.addOption(`${1000 * 60 * 30}`, t("settings_autorun_30min"));
 
-    dropdown
-      .setValue(`${plugin.settings.autoRunEveryMilliseconds}`)
-      .onChange(async (val: string) => {
-        plugin.settings.autoRunEveryMilliseconds = Number.parseInt(val);
-        await plugin.saveSettings();
-        plugin.enableAutoSyncIfSet();
-      });
+    dropdown.setValue(`${draft.autoRunEveryMilliseconds}`).onChange((val) => {
+      draft.autoRunEveryMilliseconds = Number.parseInt(val);
+      ctx.changed();
+    });
   });
 
   addSetting(
@@ -580,14 +620,17 @@ const renderAutomaticSyncGroup = (
   ).addDropdown((dropdown) => {
     dropdown.addOption("-1", t("settings_runoncestartup_notset"));
     dropdown.addOption(`${1000 * 1 * 1}`, t("settings_runoncestartup_1sec"));
-    dropdown.addOption(`${1000 * 10 * 1}`, t("settings_runoncestartup_10sec"));
+    dropdown.addOption(
+      `${1000 * 10 * 1}`,
+      t("settings_default_suffix", {
+        value: t("settings_runoncestartup_10sec"),
+      })
+    );
     dropdown.addOption(`${1000 * 30 * 1}`, t("settings_runoncestartup_30sec"));
-    dropdown
-      .setValue(`${plugin.settings.initRunAfterMilliseconds}`)
-      .onChange(async (val: string) => {
-        plugin.settings.initRunAfterMilliseconds = Number.parseInt(val);
-        await plugin.saveSettings();
-      });
+    dropdown.setValue(`${draft.initRunAfterMilliseconds}`).onChange((val) => {
+      draft.initRunAfterMilliseconds = Number.parseInt(val);
+      ctx.changed();
+    });
   });
 
   addSetting(
@@ -598,14 +641,12 @@ const renderAutomaticSyncGroup = (
     dropdown.addOption("-1", t("settings_synconsave_disable"));
     dropdown.addOption("1000", t("settings_synconsave_enable"));
     // for backward compatibility, we need to use a number representing seconds
-    const syncOnSaveEnabled =
-      (plugin.settings.syncOnSaveAfterMilliseconds ?? -1) > 0;
+    const syncOnSaveEnabled = (draft.syncOnSaveAfterMilliseconds ?? -1) > 0;
     dropdown
       .setValue(`${syncOnSaveEnabled ? "1000" : "-1"}`)
-      .onChange(async (val: string) => {
-        plugin.settings.syncOnSaveAfterMilliseconds = Number.parseInt(val);
-        await plugin.saveSettings();
-        plugin.toggleSyncOnSaveIfSet();
+      .onChange((val) => {
+        draft.syncOnSaveAfterMilliseconds = Number.parseInt(val);
+        ctx.changed();
       });
   });
 };
@@ -618,10 +659,9 @@ const renderRemoteStorageGroup = (
   ctx: SettingsContext,
   parent: HTMLElement
 ) => {
-  const { t, plugin, app } = ctx;
-  const s3 = plugin.settings.s3;
+  const { t } = ctx;
+  const { s3 } = ctx.draft;
 
-  let newRemotePrefix = s3.remotePrefix ?? "";
   addSetting(
     parent,
     t("settings_remoteprefix"),
@@ -633,21 +673,16 @@ const renderRemoteStorageGroup = (
       text.inputEl.setAttribute("spellcheck", "false");
       text
         .setPlaceholder("vault/")
-        .setValue(newRemotePrefix)
+        .setValue(s3.remotePrefix ?? "")
         .onChange((value) => {
-          newRemotePrefix = value;
+          s3.remotePrefix = simpleTransRemotePrefix(value);
+          ctx.connectionChanged();
+          ctx.changed();
         });
-    })
-    .addButton((button) => {
-      button.setButtonText(t("settings_remoteprefix_button"));
-      button.onClick(() => {
-        const prefix = simpleTransRemotePrefix(newRemotePrefix.trim());
-        if (prefix === (s3.remotePrefix ?? "")) {
-          new Notice(t("settings_remoteprefix_unchanged"));
-          return;
-        }
-        new ChangeS3RemotePrefixModal(app, plugin, prefix, ctx.refresh).open();
-      });
+      // the way it is going to be used
+      text.inputEl.addEventListener("change", () =>
+        text.setValue(s3.remotePrefix ?? "")
+      );
     });
 
   // RClone Crypt is the only method: shown so that it can be looked up.
@@ -661,8 +696,8 @@ const renderRemoteStorageGroup = (
 };
 
 const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin } = ctx;
-  const s3 = plugin.settings.s3;
+  const { t } = ctx;
+  const { s3 } = ctx.draft;
 
   addSetting(
     parent,
@@ -673,10 +708,10 @@ const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       .addOption("virtualHostedStyle", t("settings_s3_urlstyle_virtual"))
       .addOption("pathStyle", t("settings_s3_urlstyle_path"))
       .setValue(s3.forcePathStyle ? "pathStyle" : "virtualHostedStyle")
-      .onChange(async (val: string) => {
+      .onChange((val) => {
         s3.forcePathStyle = val === "pathStyle";
         ctx.connectionChanged();
-        await plugin.saveSettings();
+        ctx.changed();
       });
   });
 
@@ -690,10 +725,10 @@ const renderS3RequestGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       text
         .setPlaceholder("")
         .setValue(s3.reverseProxyNoSignUrl ?? "")
-        .onChange(async (value) => {
+        .onChange((value) => {
           s3.reverseProxyNoSignUrl = value.trim();
           ctx.connectionChanged();
-          await plugin.saveSettings();
+          ctx.changed();
         })
     );
 };
@@ -716,7 +751,7 @@ const renderSyncBehaviourGroup = (
   ctx: SettingsContext,
   parent: HTMLElement
 ) => {
-  const { t, plugin } = ctx;
+  const { t, draft } = ctx;
 
   addSetting(
     parent,
@@ -726,12 +761,10 @@ const renderSyncBehaviourGroup = (
     for (const action of CONFLICT_ACTIONS) {
       dropdown.addOption(action, t(CONFLICT_ACTION_LABELS[action]!));
     }
-    dropdown
-      .setValue(plugin.settings.conflictAction ?? "keep_newer")
-      .onChange(async (val) => {
-        plugin.settings.conflictAction = val as ConflictActionType;
-        await plugin.saveSettings();
-      });
+    dropdown.setValue(draft.conflictAction ?? "keep_newer").onChange((val) => {
+      draft.conflictAction = val as ConflictActionType;
+      ctx.changed();
+    });
   });
 
   const guardSetting = addSetting(
@@ -745,7 +778,7 @@ const renderSyncBehaviourGroup = (
     t("settings_protectmodifypercentage_customfield_desc")
   );
 
-  const current = plugin.settings.protectModifyPercentage ?? 10;
+  const current = draft.protectModifyPercentage ?? 10;
   const isPreset = current % 10 === 0;
   guardCustomSetting.settingEl.toggleClass(
     "settings-percentage-custom-hide",
@@ -759,14 +792,11 @@ const renderSyncBehaviourGroup = (
     text
       .setPlaceholder("0 ~ 100")
       .setValue(`${current}`)
-      .onChange(async (val) => {
+      .onChange((val) => {
         const k = Number.parseFloat(val.trim());
         if (!Number.isNaN(k)) {
-          plugin.settings.protectModifyPercentage = Math.min(
-            100,
-            Math.max(0, k)
-          );
-          await plugin.saveSettings();
+          draft.protectModifyPercentage = Math.min(100, Math.max(0, k));
+          ctx.changed();
         }
       });
   });
@@ -787,24 +817,22 @@ const renderSyncBehaviourGroup = (
       "custom",
       t("settings_protectmodifypercentage_custom_desc")
     );
-    dropdown
-      .setValue(isPreset ? `${current}` : "custom")
-      .onChange(async (val) => {
-        const k = Number.parseInt(val);
-        if (val === "custom" || Number.isNaN(k)) {
-          // nothing is saved until the custom field changes
-          guardCustomSetting.settingEl.removeClass(
-            "settings-percentage-custom-hide"
-          );
-        } else {
-          plugin.settings.protectModifyPercentage = k;
-          guardCustomSetting.settingEl.addClass(
-            "settings-percentage-custom-hide"
-          );
-          (guardCustomText as TextComponent | undefined)?.setValue(`${k}`);
-          await plugin.saveSettings();
-        }
-      });
+    dropdown.setValue(isPreset ? `${current}` : "custom").onChange((val) => {
+      const k = Number.parseInt(val);
+      if (val === "custom" || Number.isNaN(k)) {
+        // nothing changes until the custom field does
+        guardCustomSetting.settingEl.removeClass(
+          "settings-percentage-custom-hide"
+        );
+      } else {
+        draft.protectModifyPercentage = k;
+        guardCustomSetting.settingEl.addClass(
+          "settings-percentage-custom-hide"
+        );
+        (guardCustomText as TextComponent | undefined)?.setValue(`${k}`);
+        ctx.changed();
+      }
+    });
   });
 
   addSetting(
@@ -814,11 +842,16 @@ const renderSyncBehaviourGroup = (
   ).addDropdown((dropdown) => {
     dropdown
       .addOption("system", t("settings_deletetowhere_system_trash"))
-      .addOption("obsidian", t("settings_deletetowhere_obsidian_trash"))
-      .setValue(plugin.settings.deleteToWhere ?? "system")
-      .onChange(async (val) => {
-        plugin.settings.deleteToWhere = val as "system" | "obsidian";
-        await plugin.saveSettings();
+      .addOption(
+        "obsidian",
+        t("settings_default_suffix", {
+          value: t("settings_deletetowhere_obsidian_trash"),
+        })
+      )
+      .setValue(draft.deleteToWhere!)
+      .onChange((val) => {
+        draft.deleteToWhere = val as "system" | "obsidian";
+        ctx.changed();
       });
   });
 
@@ -833,24 +866,24 @@ const renderSyncBehaviourGroup = (
         n === 5 ? t("settings_default_suffix", { value: `${n}` }) : `${n}`
       );
     }
-    dropdown
-      .setValue(`${plugin.settings.concurrency}`)
-      .onChange(async (val) => {
-        plugin.settings.concurrency = Number.parseInt(val);
-        await plugin.saveSettings();
-      });
+    dropdown.setValue(`${draft.concurrency}`).onChange((val) => {
+      draft.concurrency = Number.parseInt(val);
+      ctx.changed();
+    });
   });
 };
 
 /** Engine settings: which files take part in the sync. */
 const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin, app } = ctx;
+  const { t, plugin, app, draft } = ctx;
   const configDir = app.vault.configDir;
   const where = { configDir, pluginId: plugin.manifest.id };
 
   // for the path lists below
+  let indexed: string[] = [];
   const index = new LocalFileIndex(async () => {
-    const settings = toEngineSettings(plugin.settings);
+    const settings = toEngineSettings(draft);
+    indexed = settings.syncHiddenFolders ?? [];
     const store = new ObsidianLocalStore(app.vault, { ...settings, ...where });
     return dropNeverSynced(await store.listKeys(), settings, where);
   });
@@ -861,35 +894,16 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     }
   });
 
-  addSetting(
-    parent,
-    t("settings_configdir"),
-    t("settings_configdir_desc", { configDir })
-  ).addDropdown((dropdown) => {
-    dropdown.addOption("disable", t("disable"));
-    dropdown.addOption("enable", t("enable"));
-
-    const bridge = {
-      secondConfirm: false,
-    };
-    dropdown
-      .setValue(`${plugin.settings.syncConfigDir ? "enable" : "disable"}`)
-      .onChange(async (val) => {
-        if (val === "enable" && !bridge.secondConfirm) {
-          dropdown.setValue("disable");
-          new SyncConfigDirModal(app, plugin, () => {
-            bridge.secondConfirm = true;
-            dropdown.setValue("enable");
-            void index.refresh();
-          }).open();
-        } else {
-          bridge.secondConfirm = false;
-          plugin.settings.syncConfigDir = false;
-          await plugin.saveSettings();
-          void index.refresh();
-        }
-      });
-  });
+  addEnableDisableDropdown(
+    ctx,
+    addSetting(
+      parent,
+      t("settings_configdir"),
+      t("settings_configdir_desc", { configDir })
+    ),
+    "syncConfigDir",
+    () => void index.refresh()
+  );
 
   addSetting(
     parent,
@@ -900,12 +914,10 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     for (const mb of [1, 5, 10, 20, 50, 100, 200, 500, 1000]) {
       dropdown.addOption(`${mb * 1000 * 1000}`, `${mb} MB`);
     }
-    dropdown
-      .setValue(`${plugin.settings.skipSizeLargerThan}`)
-      .onChange(async (val) => {
-        plugin.settings.skipSizeLargerThan = Number.parseInt(val);
-        await plugin.saveSettings();
-      });
+    dropdown.setValue(`${draft.skipSizeLargerThan}`).onChange((val) => {
+      draft.skipSizeLargerThan = Number.parseInt(val);
+      ctx.changed();
+    });
   });
 
   const addPathList = (
@@ -920,24 +932,24 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       | "check"
       | "describeError"
       | "summarize"
-      | "save"
+      | "onChange"
+      | "onEntered"
     >
   ) => {
     const setting = addNameHelp(new Setting(parent).setName(name), help)
       .setClass(WIDE_ROW)
       .setClass(STACKED_ROW);
-    const editor = new PathListEditor(setting.controlEl, {
+    new PathListEditor(setting.controlEl, {
       app,
       t,
       index,
       label: name,
       ...list,
     });
-    ctx.onLeave(() => void editor.flush());
   };
 
   addPathList(t("settings_ignorepaths"), t("settings_ignorepaths_desc"), {
-    values: plugin.settings.ignorePaths ?? [],
+    values: draft.ignorePaths ?? [],
     placeholder: "^Archive/",
     addText: t("settings_ignorepaths_add"),
     emptyText: t("settings_ignorepaths_empty"),
@@ -947,9 +959,9 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     describeError: (reason) => t("settings_ignorepaths_invalid", { reason }),
     summarize: (checks, total) =>
       t("settings_ignorepaths_summary", { count: unionSize(checks), total }),
-    save: async (values) => {
-      plugin.settings.ignorePaths = values;
-      await plugin.saveSettings();
+    onChange: (values) => {
+      draft.ignorePaths = values;
+      ctx.changed();
     },
   });
 
@@ -957,27 +969,23 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     t("settings_synchiddenfolders"),
     t("settings_synchiddenfolders_desc"),
     {
-      values: plugin.settings.syncHiddenFolders ?? [],
+      values: draft.syncHiddenFolders ?? [],
       placeholder: ".folder",
       addText: t("settings_synchiddenfolders_add"),
       emptyText: t("settings_synchiddenfolders_empty"),
       check: (name, keys) =>
         checkHiddenFolder(
           name,
-          // the files of a folder are only known once it is saved
-          asHiddenFolderList(plugin.settings.syncHiddenFolders).includes(
-            asHiddenFolderList([name])[0]
-          )
-            ? keys
-            : undefined
+          // the files of a folder are only known once the index has it
+          indexed.includes(asHiddenFolderList([name])[0]) ? keys : undefined
         ),
       describeError: () => t("settings_synchiddenfolders_invalid"),
-      save: async (values) => {
-        plugin.settings.syncHiddenFolders = asHiddenFolderList(values);
-        await plugin.saveSettings();
-        // the files of a new folder are not in the list yet
-        await index.refresh();
+      onChange: (values) => {
+        draft.syncHiddenFolders = asHiddenFolderList(values);
+        ctx.changed();
       },
+      // the files of a new folder are not in the list yet
+      onEntered: () => void index.refresh(),
     }
   );
 };
@@ -987,7 +995,7 @@ const renderSyncScopeGroup = (ctx: SettingsContext, parent: HTMLElement) => {
 //////////////////////////////////////////////////////////////////////////////
 
 const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
-  const { t, plugin, app } = ctx;
+  const { t, plugin, draft } = ctx;
 
   addSetting(
     parent,
@@ -996,13 +1004,10 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
   ).addDropdown((dropdown) => {
     dropdown.addOption("info", "info");
     dropdown.addOption("debug", "debug");
-    dropdown
-      .setValue(plugin.settings.currLogLevel ?? "info")
-      .onChange(async (val: string) => {
-        plugin.settings.currLogLevel = val;
-        await plugin.saveSettings();
-        console.info(`the log level is changed to ${val}`);
-      });
+    dropdown.setValue(draft.currLogLevel ?? "info").onChange((val) => {
+      draft.currLogLevel = val;
+      ctx.changed();
+    });
   });
 
   addSetting(
@@ -1025,10 +1030,7 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       t("settings_obfuscatesettingfile"),
       t("settings_obfuscatesettingfile_desc")
     ),
-    () => plugin.settings.obfuscateSettingFile ?? true,
-    (val) => {
-      plugin.settings.obfuscateSettingFile = val;
-    }
+    "obfuscateSettingFile"
   );
 
   new Setting(parent)
@@ -1054,10 +1056,31 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
 
   addSetting(
     parent,
+    t("settings_outputbasepathvaultid"),
+    t("settings_outputbasepathvaultid_desc")
+  ).addButton((button) => {
+    button.setButtonText(t("settings_outputbasepathvaultid_button"));
+    button.onClick(async () => {
+      new Notice(plugin.getVaultBasePath());
+      new Notice(plugin.vaultRandomID);
+    });
+  });
+};
+
+//////////////////////////////////////////////////////////////////////////////
+// Advanced: what deletes or resets something, at once
+//////////////////////////////////////////////////////////////////////////////
+
+const renderDangerGroup = (ctx: SettingsContext, parent: HTMLElement) => {
+  const { t, plugin } = ctx;
+
+  addSetting(
+    parent,
     t("settings_delsyncplans"),
     t("settings_delsyncplans_desc")
   ).addButton((button) => {
     button.setButtonText(t("settings_delsyncplans_button"));
+    button.setWarning();
     button.onClick(async () => {
       await clearAllSyncPlanRecords(plugin.db);
       new Notice(t("settings_delsyncplans_notice"));
@@ -1076,18 +1099,6 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     });
   });
 
-  addSetting(
-    parent,
-    t("settings_outputbasepathvaultid"),
-    t("settings_outputbasepathvaultid_desc")
-  ).addButton((button) => {
-    button.setButtonText(t("settings_outputbasepathvaultid_button"));
-    button.onClick(async () => {
-      new Notice(plugin.getVaultBasePath());
-      new Notice(plugin.vaultRandomID);
-    });
-  });
-
   if (!Platform.isMobileApp) {
     addSetting(
       parent,
@@ -1095,6 +1106,7 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
       t("settings_resetstatusbar_time_desc")
     ).addButton((button) => {
       button.setButtonText(t("settings_resetstatusbar_button"));
+      button.setWarning();
       button.onClick(async () => {
         // reset last sync time
         await upsertLastSuccessSyncTimeByVault(
@@ -1121,6 +1133,10 @@ const renderDebugGroup = (ctx: SettingsContext, parent: HTMLElement) => {
     button.setButtonText(t("settings_resetcache_button"));
     button.setWarning();
     button.onClick(async () => {
+      // the plugin stops here, and could not ask about them when the settings are closed
+      if (!(await ctx.settleChanges())) {
+        return;
+      }
       await destroyDBs();
       new Notice(t("settings_resetcache_notice"));
       plugin.unload();
@@ -1183,59 +1199,155 @@ const renderAdvancedSection = (ctx: SettingsContext, parent: HTMLElement) => {
       t("settings_group_debug_desc")
     )
   );
+  renderDangerGroup(
+    ctx,
+    addCollapsibleGroup(
+      parent,
+      t("settings_group_danger"),
+      t("settings_group_danger_desc"),
+      "remotely-save-danger"
+    )
+  );
 };
 
 export class RemotelySaveSettingTab extends PluginSettingTab {
   readonly plugin: RemotelySavePlugin;
+  /** The changes that are not saved yet. Kept while the user is asked what to do with them. */
+  private draft?: SettingsDraft;
 
   constructor(app: App, plugin: RemotelySavePlugin) {
     super(app, plugin);
     this.plugin = plugin;
   }
 
-  private leaveCallbacks: (() => void)[] = [];
-
-  private leave() {
-    const callbacks = this.leaveCallbacks;
-    this.leaveCallbacks = [];
-    for (const callback of callbacks) {
-      callback();
-    }
+  /** The settings as they are on the screen, if there are changes that are not saved. */
+  get editedSettings() {
+    return this.draft?.isChanged ? this.draft.values : undefined;
   }
 
   display(): void {
-    const { containerEl } = this;
-    this.leave();
+    const { containerEl, plugin } = this;
     containerEl.empty();
     containerEl.addClass("remotely-save-settings");
 
+    if (!this.draft?.isChanged) {
+      this.draft = new SettingsDraft(plugin.settings);
+    }
+    const { draft } = this;
     const ctx: SettingsContext = {
       app: this.app,
-      plugin: this.plugin,
-      t: (x: TransItemType, vars?: any) => this.plugin.i18n.t(x, vars),
+      plugin,
+      t: (x: TransItemType, vars?: any) => plugin.i18n.t(x, vars),
+      draft: draft.values,
+      changed: () => {}, // set by renderHeader()
       refresh: () => this.display(),
-      onLeave: (callback) => this.leaveCallbacks.push(callback),
+      save: async () => {
+        await this.save();
+        ctx.changed();
+      },
+      settleChanges: async () => {
+        if (!draft.isChanged) {
+          return true;
+        }
+        const settled = await this.settleChanges();
+        if (settled) {
+          this.display();
+        }
+        return settled;
+      },
       connectionChanged: () => {}, // set by renderHeader()
-      isPasswordUnconfirmed: false,
     };
 
-    renderHeader(ctx, containerEl);
+    renderHeader(ctx, containerEl, () => draft.isChanged);
     renderS3ConnectionSection(ctx, containerEl);
     renderSyncSection(ctx, containerEl);
     renderAdvancedSection(ctx, containerEl);
   }
 
-  /** Shows the settings as they are now, if the tab is open. */
-  refresh() {
+  /** Applies the changes. False when that failed; they are still there then. */
+  private async save(): Promise<boolean> {
+    const { plugin, draft } = this;
+    if (draft === undefined) {
+      return true;
+    }
+    let problem = passwordProblem(plugin, draft.values);
+    if (problem === undefined) {
+      const { next, failed } = draft.startSaving(plugin.settings);
+      try {
+        await plugin.changeSettings(next);
+        return true;
+      } catch (e) {
+        console.error(e);
+        failed();
+        problem = plugin.i18n.t("settings_save_failed", {
+          pluginName: plugin.manifest.name,
+          message: errorMessage(e),
+        });
+        if (this.draft !== draft && !this.draft?.isChanged) {
+          // the page was left in the meantime
+          this.draft = draft;
+          this.reopen();
+        }
+      }
+    }
+    new Notice(problem, 15 * 1000);
+    return false;
+  }
+
+  /** Asks what to do with the changes. False when they are still there: "go back", or not saved. */
+  private async settleChanges(): Promise<boolean> {
+    const choice = await new Promise<UnsavedChangesChoice>((resolve) => {
+      new UnsavedChangesModal(
+        this.app,
+        (x) => this.plugin.i18n.t(x),
+        resolve
+      ).open();
+    });
+    if (choice === "discard") {
+      // when a save is still running and fails, only its changes come back
+      this.draft?.restart(this.plugin.settings);
+    } else if (choice === "back" || !(await this.save())) {
+      return false;
+    }
+    this.draft = undefined;
+    return true;
+  }
+
+  /** Shows the settings after an import. It replaces the changes to the settings it brought. */
+  showImported() {
+    this.draft?.restart(this.plugin.settings, (key) => !isTransferable(key));
     if (this.containerEl.isConnected) {
       this.display();
     }
   }
 
   hide() {
-    const { containerEl } = this;
-    this.leave();
-    containerEl.empty();
+    this.containerEl.empty();
     super.hide();
+    // an update or the reset of the cache unloads the plugin: it can save nothing any more
+    const isUnloaded = (this.plugin as any)._loaded === false;
+    if (!this.draft?.isChanged || isUnloaded) {
+      this.draft = undefined;
+      return;
+    }
+    void this.settleChanges().then((settled) => {
+      if (!settled) {
+        this.reopen();
+      }
+    });
+  }
+
+  /** Back to this tab, whether the settings were closed or show another tab. */
+  private reopen() {
+    // not in the public API
+    const { setting } = this.app as any;
+    if (!setting.modalEl.isConnected) {
+      setting.open();
+    }
+    if (setting.activeTab === this) {
+      this.display();
+    } else {
+      setting.openTabById(this.plugin.manifest.id);
+    }
   }
 }

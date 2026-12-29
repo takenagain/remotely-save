@@ -17,5 +17,5 @@
    ![](./cos_create_secret.png)
 4. **把桶名称从访问域名移除，才是你即将输入的服务地址！假如你在腾讯云网站看到访问域名是 `https://<bucket-name-with-number>.cos.<region>.myqcloud.com`，那么“服务地址”是 `https://cos.<region>.myqcloud.com`.**
 5. 在 Remotely Save 设置的“S3 connection”部分，设置“服务地址（Endpoint）”为第 4 步的服务地址，“区域（Region）”为第 2 步概览页上的地域，“存储桶（Bucket）的名字”为第 2 步的完整桶名称。然后在“S3 key”一项中点击“Add S3 key…”，把 SecretID 填入“Key ID”，把 SecretKey 填入“Secret access key”（来自第 3 步）。“Name”可以保留默认值，也可以自己填写（只能使用小写字母、数字和连字符）。点击“Save”。
-6. 点击设置页顶部标题行的“Check connectivity”图标（插头），检查连接。
+6. 点击设置页顶部标题行的“Check connectivity”图标（插头），检查连接。然后点击旁边的“Save changes”，保存设置。
 7. 可以同步了！

@@ -61,7 +61,7 @@ export class ImportSettingsModal extends Modal {
     const { contentEl, plugin } = this;
     const t = (x: TransItemType, vars?: any) => plugin.i18n.t(x, vars);
 
-    const before = plugin.settings;
+    const before = plugin.shownSettings;
     const after = applySettingsLink(before, this.link);
     const changes = listChangedTransferableSettings(before, after).map((key) =>
       t(SETTING_LABELS[key])
@@ -175,7 +175,7 @@ export class SettingsTransferModal extends Modal {
       cls: "setting-item-description",
     });
     const getLink = () =>
-      buildSettingsLink(plugin.settings, this.app.vault.getName());
+      buildSettingsLink(plugin.shownSettings, this.app.vault.getName());
     const exportButtons = new Setting(contentEl).setClass(
       "remotely-save-transfer-buttons"
     );
